@@ -26,7 +26,107 @@ Maturo  differential-drive 小车的 ROS 2 工作空间（Humble）。覆盖从*
 | 定位 | `maturo_map` | map_server 加载地图 + AMCL 粒子滤波重定位 |
 | 导航 | `maturo_map` | Nav2 规划器 / 控制器 / 行为树 / 平滑器 / 速度平滑，到点导航 |
 
-## 三、仓库目录结构
+## 三、整体流程与数据流（流程图）
+
+整条链路分 **建图 → 存图 → 定位 → 导航** 四个阶段，小车只上传传感数据、接收速度指令，所有 TF 与算法都在上位机完成。
+
+### 3.1 端到端总图
+
+```mermaid
+flowchart TD
+  subgraph HW[硬件层]
+    CAR["Maturo 小车<br/>雷达 / 轮式里程计 / IMU / 底盘"]
+  end
+  subgraph LINK[传输层]
+    AGENT["micro-ROS agent<br/>Docker · host 网络 · UDP 8888 · Humble"]
+  end
+  subgraph STAGE_A["阶段 A · 在线建图（slam_toolbox）"]
+    TF1["tf_bridge<br/>补 odom→base_link→laser_frame"]
+    SLAM["slam_toolbox<br/>扫描匹配 + 图优化"]
+    VIEW["live_map 实时 PNG 预览"]
+    SAVE["save_map 保存地图"]
+    QUAL["map_quality 地图体检"]
+  end
+  MAP[("room.pgm + room.yaml")]
+  subgraph STAGE_B["阶段 B · AMCL 定位"]
+    MS["map_server 加载地图"]
+    AMCL["amcl 粒子滤波<br/>发布 map→odom"]
+  end
+  subgraph STAGE_C["阶段 C · Nav2 到点导航"]
+    BT["bt_navigator 行为树"]
+    PL["planner_server 全局规划"]
+    SM["smoother_server 路径平滑"]
+    CT["controller_server 局部控制"]
+    VS["velocity_smoother 速度平滑"]
+    BEH["behavior_server 行为恢复"]
+  end
+  GOAL["目标点 /navigate_to_pose"]
+
+  CAR -->|/scan /odom /imu| AGENT
+  AGENT --> TF1 --> SLAM
+  SLAM -->|/map| VIEW
+  SLAM --> SAVE --> MAP
+  SAVE --> QUAL
+  MAP --> MS --> AMCL
+  GOAL --> BT
+  AMCL --> BT
+  BT --> PL --> SM --> CT --> VS
+  BEH -. 异常兜底接管 .-> CT
+  VS -->|/cmd_vel| CAR
+```
+
+### 3.2 阶段 A：在线建图数据流
+
+```
+雷达 / 轮速 ─→ 小车固件 ─→ micro-ROS(UDP) ─→ agent ─→ ROS2 话题
+                                                  /scan ─┐
+                                                  /odom ─┼→ tf_bridge(补 TF) → slam_toolbox ─→ /map
+                                                  /imu  ─┘        │                 ├→ live_map（PNG 实时预览）
+                                                                  │                 └→ save_map → pgm+yaml → map_quality 体检
+```
+
+- **输入**：`/scan`（激光）、`/odom`（里程计）、`/imu`
+- **处理**：`tf_bridge` 把 `/odom` 转成 `odom→base_link`，并补发 `base_link→laser_frame` 静态外参；`slam_toolbox` 做帧间扫描匹配与回环优化，输出连续的 `map→odom` 校正
+- **产物**：`/map` 占据栅格；保存为 `room.pgm + room.yaml`，再由 `map_quality` 量化验收
+
+### 3.3 阶段 B：定位数据流
+
+```
+room.yaml ─→ map_server ─┐
+/scan,/odom ─→ tf_bridge ┼→ amcl 粒子滤波（用观测匹配地图）→ 发布 map→odom 位姿
+                          └─────────────────────────────────┘
+```
+
+- **输入**：已保存地图、实时 `/scan` 与 `/odom`
+- **处理**：`map_server` 加载栅格地图；`amcl` 用粒子滤波估计小车在地图中的位姿，发布 `map→odom` 坐标变换
+- **前提**：Humble 版 AMCL 需先收到一次 `/initialpose` 初始化粒子，之后随运动收敛
+
+### 3.4 阶段 C：到点导航数据流
+
+```
+目标点 ─→ bt_navigator(行为树调度)
+            ├→ planner_server   全局路径（地图坐标系下的全局路线）
+            ├→ smoother_server  路径平滑
+            ├→ controller_server 局部轨迹跟踪（DWB，输出角速度/线速度）
+            ├→ velocity_smoother 速度限幅与平滑
+            └→ behavior_server  卡住/偏离时的恢复行为（重试、回退、旋转）
+                                                          │
+                                              /cmd_vel ─→ 小车底盘
+```
+
+- **输入**：定位位姿、局部/全局代价地图、目标位姿（`/navigate_to_pose`）
+- **处理**：行为树串联规划 → 平滑 → 控制 → 速度平滑；局部代价地图实时融合激光与障碍膨胀层
+- **输出**：`/cmd_vel` 速度指令下发小车，闭环回到阶段 B 的定位观测
+
+### 3.5 阶段衔接关系
+
+| 衔接 | 上游产物 | 下游消费方 |
+|---|---|---|
+| A → B | `room.pgm + room.yaml` | `map_server` 加载 |
+| B → C | `map→odom` 定位位姿 | 规划器 / 控制器代价地图 |
+| C → 车 | `/cmd_vel` | 底盘执行，运动后再被 `/scan /odom` 观测，形成闭环 |
+
+## 四、仓库目录结构
 
 ```
 ros2-ws/
@@ -64,9 +164,9 @@ ros2-ws/
             └── run_map.sh             # 日常建图入口，自带预检
 ```
 
-## 四、依赖与环境准备
+## 五、依赖与环境准备
 
-### 4.1 ROS 2 与系统依赖
+### 5.1 ROS 2 与系统依赖
 
 ```bash
 # ROS 2 Humble 已安装前提下，安装功能包依赖
@@ -77,7 +177,7 @@ sudo apt install -y ros-humble-slam-toolbox \
   python3-matplotlib python3-numpy
 ```
 
-### 4.2 必需的环境变量
+### 5.2 必需的环境变量
 
 每个运行 ROS 节点的终端都先 source 并设置：
 
@@ -87,11 +187,11 @@ source ~/maturo_ws/install/setup.bash
 
 export ROS_DOMAIN_ID=0
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-# 如启用 eth0 限定的 DDS 配置（见 4.3），再加上：
+# 如启用 eth0 限定的 DDS 配置（见 5.3），再加上：
 # export FASTRTPS_DEFAULT_PROFILES_FILE=~/fastdds_eth0.xml
 ```
 
-### 4.3 网络 / DDS 注意事项
+### 5.3 网络 / DDS 注意事项
 
 - WSL mirrored 模式下回环对超过 MTU 的 UDP 大包会直接丢弃，而一帧激光约 1.5 KB 正好踩线。先用 `tools/fix_dds_transport.sh` 降低 `lo` MTU 并验证大包回环：
 
@@ -103,7 +203,7 @@ export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 
 - `config/fastdds_eth0.xml` 是备用方案：把白名单地址改成本机 eth0 IP，再导出 `FASTRTPS_DEFAULT_PROFILES_FILE`。
 
-## 五、编译
+## 六、编译
 
 ```bash
 mkdir -p ~/maturo_ws/src
@@ -116,9 +216,9 @@ source install/setup.bash
 
 > `--symlink-install` 保留：改 `config/*.yaml` 后无需重新编译即可生效。
 
-## 六、快速上手
+## 七、快速上手
 
-### 6.1 离线自检（不接车，先验证软件链路）
+### 7.1 离线自检（不接车，先验证软件链路）
 
 ```bash
 ros2 launch maturo_map selftest.launch.py
@@ -133,7 +233,7 @@ ros2 run maturo_map map_quality ~/maps/selftest.pgm
 
 判据：已知区域 >15%、占用/已知 <30%、墙厚中位数 1–6 px、内容包围盒不炸开，结论 `PASS`。**自检不 PASS 就不要上实车**，问题在软件链路而非车上。
 
-### 6.2 实车建图（SLAM）
+### 7.2 实车建图（SLAM）
 
 先把车放平、雷达前方无遮挡，确认小车开机、micro-ROS agent 在跑，然后：
 
@@ -149,14 +249,14 @@ bash src/maturo_map/tools/run_map.sh laser_z:=0.12 png:=$HOME/maps/live_map.png
 
 遥控建议：线速度 0.10–0.15 m/s、角速度 ≤0.3 rad/s；沿墙绕一圈 → 回原点确认闭合 → 再靠近中间障碍物；转弯尽量停稳再转，纯旋转时扫描匹配最不稳。
 
-### 6.3 保存地图与体检
+### 7.3 保存地图与体检
 
 ```bash
 ros2 run maturo_map save_map ~/maps/room      # 生成 room.pgm + room.yaml
 ros2 run maturo_map map_quality ~/maps/room.pgm
 ```
 
-### 6.4 定位基线（只定位，不下发速度）
+### 7.4 定位基线（只定位，不下发速度）
 
 ```bash
 ros2 launch maturo_map nav_localization.launch.py \
@@ -166,7 +266,7 @@ ros2 launch maturo_map nav_localization.launch.py \
 
 该链路包含 `tf_bridge + map_server + amcl + 定位 lifecycle_manager`。Humble 版 AMCL 需要收到一次 `/initialpose` 才初始化粒子；可在 RViz 里点 `2D Pose Estimate`，或用客户端发布初始位姿。
 
-### 6.5 到点导航
+### 7.5 到点导航
 
 ```bash
 ros2 launch maturo_map nav.launch.py \
@@ -178,7 +278,7 @@ ros2 launch maturo_map nav.launch.py \
 
 > 地图 yaml 与 Nav2 参数文件位于运行机 `/home/dev/maps/`（不在本仓库），上线前需准备好并在 launch 中通过 `map` / `params_file` 指定。
 
-## 七、坐标系与 TF 链
+## 八、坐标系与 TF 链
 
 小车不发 TF，整条 TF 链由上位机构建：
 
@@ -197,9 +297,9 @@ map ──(slam_toolbox 建图 / AMCL 定位 发布)──> odom ──(tf_bridg
 
 > `/scan` 的 `frame_id` 即为 `laser_frame`，静态 TF 的 child frame 必须与之保持一致。
 
-## 八、话题与节点对照
+## 九、话题与节点对照
 
-### 8.1 话题
+### 9.1 话题
 
 | 话题 | 类型 | 方向 | QoS | 说明 |
 |---|---|---|---|---|
@@ -212,7 +312,7 @@ map ──(slam_toolbox 建图 / AMCL 定位 发布)──> odom ──(tf_bridg
 | `/map` | `nav_msgs/OccupancyGrid` | 上位机 | — | 占据栅格地图 |
 | `/scan_clean` | `sensor_msgs/LaserScan` | 上位机 | — | 清洗后的扫描（滤除 0 值/非有限/超近距点） |
 
-### 8.2 节点
+### 9.2 节点
 
 | 阶段 | 节点 | 可执行 / 包 |
 |---|---|---|
@@ -230,9 +330,9 @@ map ──(slam_toolbox 建图 / AMCL 定位 发布)──> odom ──(tf_bridg
 | 导航 | `smoother_server` | `nav2_smoother` |
 | 导航 | `velocity_smoother` | `nav2_velocity_smoother` |
 
-## 九、主要可调参数
+## 十、主要可调参数
 
-### 9.1 SLAM（`config/slam.yaml` / `slam_toolbox.yaml`）
+### 10.1 SLAM（`config/slam.yaml` / `slam_toolbox.yaml`）
 
 | 参数 | 默认 | 作用 |
 |---|---|---|
@@ -246,7 +346,7 @@ map ──(slam_toolbox 建图 / AMCL 定位 发布)──> odom ──(tf_bridg
 
 > 历史踩坑：过度收紧匹配门限（搜索窗、响应门限、行进/转角阈值过小）会触发 slam_toolbox `unable to get pointer in probability search` 致命错误并退出；出问题时回退到上述 legacy 量级。
 
-### 9.2 AMCL / 控制器（`nav2_params.yaml`）
+### 10.2 AMCL / 控制器（`nav2_params.yaml`）
 
 | 段 | 关键参数 | 取值参考 |
 |---|---|---|
@@ -256,7 +356,7 @@ map ──(slam_toolbox 建图 / AMCL 定位 发布)──> odom ──(tf_bridg
 | controller | `max_vel_x` / `max_vel_theta` | 0.10 / 0.30 |
 | costmap | `robot_radius` / `inflation_radius` | 0.18 / 0.40 |
 
-## 十、常见故障对照
+## 十一、常见故障对照
 
 | 症状 | 可能原因 | 处理 |
 |---|---|---|
@@ -268,7 +368,7 @@ map ──(slam_toolbox 建图 / AMCL 定位 发布)──> odom ──(tf_bridg
 | publisher 名为 `_CREATED_BY_BARE_DDS_APP_` | agent 镜像版本不匹配 | 换 `microros/micro-ros-agent:humble` |
 | 原地转弯地图撕裂 | 纯旋转匹配不稳 | 角速度降到 0.3 rad/s 以下，转弯停稳再转 |
 
-## 十一、已知限制
+## 十二、已知限制
 
 1. 雷达安装外参（x/y 偏移、俯仰/偏航）未实车标定，低矮物体与边角易漏检。
 2. 瓷砖地面打滑，轮式里程计与 IMU 未做融合标定，长距离累积误差会导致轮廓错位。
@@ -276,7 +376,7 @@ map ──(slam_toolbox 建图 / AMCL 定位 发布)──> odom ──(tf_bridg
 4. 摄像头状态为 `ESP_FAIL`，本仓库不使用摄像头。
 5. 建图阶段不要同时启动 AMCL：两者都会发布 `map→odom`，TF 树会冲突。
 
-## 十二、包内详细文档
+## 十三、包内详细文档
 
 - SLAM 建图包：[`src/maturo_slam/README.md`](src/maturo_slam/README.md)
 - 建图 + 导航工具链：[`src/maturo_map/README.md`](src/maturo_map/README.md)
