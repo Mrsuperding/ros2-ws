@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  Fast DDS 只用 eth0（192.168.1.7），绕开 WSL mirrored 模式下会丢大包的回环。
+
+  除非 fix_dds_transport.sh 的报告说系统级 UDP 大包已经正常，否则建议带上：
+      export FASTRTPS_DEFAULT_PROFILES_FILE=~/fastdds_eth0.xml
+  如果本机 IP 不是 192.168.1.7，改下面的 address。
+-->
+<dds xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <profiles>
+    <participant profile_name="eth0_only" is_default_profile="true">
+      <rtps>
+        <interfaceWhiteList>
+          <address>192.168.1.7</address>
+        </interfaceWhiteList>
+      </rtps>
+    </participant>
+  </profiles>
+</dds>
