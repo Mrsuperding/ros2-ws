@@ -17,3 +17,7 @@ __pycache__/
 # 编辑器
 .vscode/
 .idea/
+
+# frontend build artifacts and deps
+web/node_modules/
+web/dist/
