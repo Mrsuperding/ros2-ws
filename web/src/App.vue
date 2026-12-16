@@ -6,7 +6,8 @@ import MetricCard from './components/MetricCard.vue'
 import ModeSwitch from './components/ModeSwitch.vue'
 
 // ---------- rosbridge connection ----------
-const rosUrl = ref('ws://10.83.15.209:9090')
+// via SSH tunnel (corporate network blocks direct 9090); see web/tunnel.py
+const rosUrl = ref('ws://localhost:9090')
 const connStatus = ref('disconnected')
 const ros = new RosbridgeClient(rosUrl.value)
 ros.onStatus = (s) => (connStatus.value = s)
