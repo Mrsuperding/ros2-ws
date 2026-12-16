@@ -14,15 +14,14 @@ ros.onStatus = (s) => (connStatus.value = s)
 
 // ---------- live metrics ----------
 const odom = reactive({ x: 0, y: 0, yaw: 0, v: 0, w: 0 })
-const scan = reactive({ min: 0, count: 0, rate: 0 })
+const scan = reactive({ min: 0, count: 0 })
 const battery = reactive({ percent: null, voltage: null })
 const clock = reactive({ simTime: 0 })
-
-// ---------- map (OccupancyGrid) ----------
-const mapData = ref(null)   // {width, height, resolution, origin, data}
+const mapData = ref(null)
+const mapReceived = ref(false)
 
 // ---------- mode ----------
-const mode = ref('simulation')  // physical | simulation
+const mode = ref('simulation')
 
 const unsubs = []
 onMounted(async () => {
@@ -40,6 +39,7 @@ onMounted(async () => {
       odom.v = m.twist.twist.linear.x
       odom.w = m.twist.twist.angular.z
     }),
+    // /scan is BEST_EFFORT sensor data
     ros.subscribe('/scan', (m) => {
       const valid = m.ranges.filter((r) => Number.isFinite(r) && r > m.range_min)
       scan.min = valid.length ? Math.min(...valid) : 0
@@ -49,7 +49,9 @@ onMounted(async () => {
       battery.percent = m.percentage
       battery.voltage = m.voltage
     }),
+    // /map is latched (transient_local + reliable) - needs matching QoS
     ros.subscribe('/map', (m) => {
+      mapReceived.value = true
       mapData.value = {
         width: m.info.width,
         height: m.info.height,
@@ -57,7 +59,7 @@ onMounted(async () => {
         origin: m.info.origin.position,
         data: m.data,
       }
-    }),
+    }, { durability: 'transient_local', reliability: 'reliable' }),
     ros.subscribe('/clock', (m) => {
       clock.simTime = m.clock.sec
     }),
@@ -81,137 +83,183 @@ function stop() {
   drive(0, 0)
 }
 
-// ---------- nav goal ----------
-function sendNavGoal(x, y, yaw) {
-  ros.publish('/navigate_to_pose', 'geometry_msgs/msg/PoseStamped', {
-    header: { frame_id: 'map' },
-    pose: { position: { x, y, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } },
-  })
-}
-
 const connClass = computed(() =>
-  connStatus.value === 'connected' ? 'ok' : connStatus.value === 'error' ? 'bad' : 'warn',
+  connStatus.value === 'connected' ? 'ok' : connStatus.value.startsWith('error') ? 'bad' : 'warn',
 )
 </script>
 
 <template>
   <div class="dashboard">
     <header class="topbar">
-      <h1>Maturo 监控面板</h1>
+      <div class="brand">
+        <span class="logo">M</span>
+        <h1>Maturo 监控面板</h1>
+      </div>
       <ModeSwitch v-model="mode" />
-      <span class="conn" :class="connClass">{{ connStatus }}</span>
+      <span class="conn" :class="connClass">
+        <span class="dot" />{{ connStatus }}
+      </span>
     </header>
 
-    <main class="grid">
+    <main class="layout">
+      <!-- 左：地图 -->
       <section class="panel map-panel">
-        <h2>地图 / 激光 / 机器人</h2>
+        <div class="panel-head">
+          <h2>地图 / 激光 / 机器人</h2>
+          <span v-if="mapReceived" class="badge ok">地图已加载</span>
+          <span v-else class="badge warn">等待 /map</span>
+        </div>
         <MapCanvas :map="mapData" :odom="odom" :scan="scan" />
       </section>
 
-      <section class="panel metrics-panel">
-        <h2>指标</h2>
-        <div class="metrics">
-          <MetricCard label="位置 x" :value="odom.x.toFixed(2)" unit="m" />
-          <MetricCard label="位置 y" :value="odom.y.toFixed(2)" unit="m" />
-          <MetricCard label="朝向" :value="(odom.yaw * 57.3).toFixed(1)" unit="deg" />
-          <MetricCard label="线速度" :value="odom.v.toFixed(2)" unit="m/s" />
-          <MetricCard label="角速度" :value="odom.w.toFixed(2)" unit="rad/s" />
-          <MetricCard label="最近障碍" :value="scan.min.toFixed(2)" unit="m" />
-          <MetricCard label="雷达点数" :value="scan.count" unit="" />
-          <MetricCard
-            label="电量"
-            :value="battery.percent != null ? (battery.percent * 100).toFixed(0) : '--'"
-            unit="%"
-          />
-          <MetricCard label="仿真时间" :value="clock.simTime" unit="s" />
-        </div>
-      </section>
-
-      <section class="panel teleop-panel">
-        <h2>遥控</h2>
-        <div class="teleop">
-          <button @click="drive(teleop.linear, 0)">↑ 前进</button>
-          <div class="row">
-            <button @click="drive(0, teleop.angular)">↺ 左转</button>
-            <button class="stop" @click="stop()">■ 停止</button>
-            <button @click="drive(0, -teleop.angular)">↻ 右转</button>
+      <!-- 右：指标 + 遥控 -->
+      <aside class="sidebar">
+        <section class="panel">
+          <div class="panel-head"><h2>实时指标</h2></div>
+          <div class="metrics">
+            <MetricCard label="位置 x" :value="odom.x.toFixed(2)" unit="m" />
+            <MetricCard label="位置 y" :value="odom.y.toFixed(2)" unit="m" />
+            <MetricCard label="朝向" :value="(odom.yaw * 57.3).toFixed(1)" unit="°" />
+            <MetricCard label="线速度" :value="odom.v.toFixed(2)" unit="m/s" />
+            <MetricCard label="角速度" :value="odom.w.toFixed(2)" unit="rad/s" />
+            <MetricCard label="最近障碍" :value="scan.min.toFixed(2)" unit="m" />
+            <MetricCard label="雷达点数" :value="scan.count" unit="" />
+            <MetricCard
+              label="电量"
+              :value="battery.percent != null ? (battery.percent * 100).toFixed(0) : '--'"
+              unit="%"
+            />
+            <MetricCard label="仿真时间" :value="clock.simTime" unit="s" />
           </div>
-          <button @click="drive(-teleop.linear, 0)">↓ 后退</button>
-        </div>
-      </section>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><h2>遥控</h2></div>
+          <div class="teleop">
+            <div class="speeds">
+              <label>线速度 <input v-model.number="teleop.linear" type="range" min="0.05" max="0.5" step="0.05" /> {{ teleop.linear }} m/s</label>
+              <label>角速度 <input v-model.number="teleop.angular" type="range" min="0.1" max="1.0" step="0.1" /> {{ teleop.angular }} rad/s</label>
+            </div>
+            <div class="pad">
+              <button class="dir up" @click="drive(teleop.linear, 0)">▲</button>
+              <div class="row">
+                <button class="dir left" @click="drive(0, teleop.angular)">◀</button>
+                <button class="stop" @click="stop()">■</button>
+                <button class="dir right" @click="drive(0, -teleop.angular)">▶</button>
+              </div>
+              <button class="dir down" @click="drive(-teleop.linear, 0)">▼</button>
+            </div>
+          </div>
+        </section>
+      </aside>
     </main>
   </div>
 </template>
 
 <style scoped>
 .dashboard {
-  font-family: system-ui, sans-serif;
-  color: #e0e0e0;
-  background: #14161a;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  color: #e8eaed;
+  background: #0f1115;
   min-height: 100vh;
-  padding: 16px;
+  padding: 20px 24px;
+  box-sizing: border-box;
 }
+
+/* ---- top bar ---- */
 .topbar {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 20px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #23262d;
   margin-bottom: 16px;
 }
-.topbar h1 {
-  font-size: 18px;
-  margin: 0;
+.brand { display: flex; align-items: center; gap: 10px; }
+.logo {
+  width: 34px; height: 34px;
+  display: grid; place-items: center;
+  background: linear-gradient(135deg, #2b6cb0, #1a365d);
+  border-radius: 8px;
+  font-weight: 700; font-size: 18px; color: #fff;
 }
+.topbar h1 { font-size: 17px; margin: 0; font-weight: 600; }
 .conn {
   margin-left: auto;
-  font-size: 12px;
-  padding: 4px 10px;
-  border-radius: 10px;
-}
-.conn.ok { background: #1b3a1b; color: #6fcf6f; }
-.conn.bad { background: #3a1b1b; color: #cf6f6f; }
-.conn.warn { background: #3a331b; color: #cfbb6f; }
-.grid {
-  display: grid;
-  grid-template-columns: 2fr 1fr;
-  gap: 16px;
-}
-.panel {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; padding: 5px 12px;
+  border-radius: 999px;
   background: #1d2025;
   border: 1px solid #2c313a;
-  border-radius: 8px;
-  padding: 12px;
 }
-.panel h2 {
-  font-size: 14px;
-  margin: 0 0 10px;
-  color: #9aa3b2;
+.conn .dot { width: 8px; height: 8px; border-radius: 50%; background: #888; }
+.conn.ok .dot { background: #34d399; box-shadow: 0 0 6px #34d399; }
+.conn.bad .dot { background: #f87171; }
+.conn.warn .dot { background: #fbbf24; }
+
+/* ---- layout ---- */
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 16px;
+  align-items: start;
 }
+.sidebar { display: flex; flex-direction: column; gap: 16px; }
+
+/* ---- panels ---- */
+.panel {
+  background: #16181d;
+  border: 1px solid #23262d;
+  border-radius: 10px;
+  padding: 14px;
+}
+.panel-head {
+  display: flex; align-items: center; gap: 10px;
+  margin-bottom: 10px;
+}
+.panel-head h2 {
+  font-size: 13px; margin: 0;
+  color: #9aa3b2; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.5px;
+}
+.badge {
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+}
+.badge.ok { background: #14351f; color: #34d399; }
+.badge.warn { background: #3a331b; color: #fbbf24; }
+
+/* ---- metrics ---- */
 .metrics {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
 }
-.teleop {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: center;
+
+/* ---- teleop ---- */
+.speeds { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.speeds label {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12px; color: #9aa3b2;
 }
-.teleop .row {
-  display: flex;
-  gap: 8px;
+.speeds input[type='range'] { flex: 1; accent-color: #2b6cb0; }
+.pad { display: flex; flex-direction: column; gap: 8px; align-items: center; }
+.pad .row { display: flex; gap: 8px; }
+.pad button {
+  min-width: 64px; padding: 12px 0;
+  background: #23262d; color: #e8eaed;
+  border: 1px solid #2c313a; border-radius: 8px;
+  cursor: pointer; font-size: 16px;
+  transition: background 0.15s;
 }
-.teleop button {
-  min-width: 90px;
-  padding: 10px;
-  background: #2c313a;
-  color: #e0e0e0;
-  border: 1px solid #3a4150;
-  border-radius: 6px;
-  cursor: pointer;
+.pad button:hover { background: #2c313a; }
+.pad button:active { background: #2b6cb0; }
+.pad button.stop {
+  background: #3a1d1d; border-color: #5a2d2d; color: #f87171;
 }
-.teleop button.stop {
-  background: #4a2020;
-  border-color: #6a3030;
+.pad button.stop:hover { background: #4a2323; }
+
+/* responsive: narrow screens stack vertically */
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; }
 }
 </style>

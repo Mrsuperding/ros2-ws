@@ -1,7 +1,5 @@
 <script setup>
 // physical <-> simulation mode switch.
-// Switching restarts the nav stack via a mode_switcher service (to be added
-// server-side); for now it only changes the frontend display source.
 const props = defineProps({ modelValue: String })
 const emit = defineEmits(['update:modelValue'])
 
@@ -26,19 +24,25 @@ function set(m) {
 <style scoped>
 .switch {
   display: inline-flex;
-  border: 1px solid #3a4150;
-  border-radius: 6px;
-  overflow: hidden;
+  background: #16181d;
+  border: 1px solid #2c313a;
+  border-radius: 8px;
+  padding: 3px;
+  gap: 2px;
 }
 button {
-  padding: 6px 14px;
-  background: #262a31;
-  color: #9aa3b2;
+  padding: 6px 16px;
+  background: transparent;
+  color: #8b93a1;
   border: none;
+  border-radius: 6px;
   cursor: pointer;
+  font-size: 13px;
+  transition: all 0.15s;
 }
 button.active {
-  background: #1b3a5a;
-  color: #4fc3f7;
+  background: #1e3a5f;
+  color: #63b3ed;
+  font-weight: 600;
 }
 </style>

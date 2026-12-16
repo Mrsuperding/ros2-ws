@@ -71,13 +71,22 @@ export class RosbridgeClient {
         if (msg.values) entry.resolve(msg.values)
         else entry.reject(new Error(msg.result || 'service error'))
       }
+    } else if (msg.op === 'status' && msg.level === 'error') {
+      this._status('error: ' + (msg.msg || ''))
     }
   }
 
-  subscribe(topic, cb) {
+  subscribe(topic, cb, opts) {
     if (!this.subscribers.has(topic)) {
       this.subscribers.set(topic, [])
-      if (this.connected) this._send({ op: 'subscribe', topic, id: 'sub:' + topic })
+      if (this.connected) {
+        const msg = { op: 'subscribe', topic, id: 'sub:' + topic }
+        if (opts) {
+          // rosbridge supports qos overrides in subscribe op
+          msg.qos = opts
+        }
+        this._send(msg)
+      }
     }
     this.subscribers.get(topic).push(cb)
     return () => this.unsubscribe(topic, cb)
