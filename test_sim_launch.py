@@ -91,7 +91,8 @@ if lidar is not None:
     check(plugin.find('frame_name').text == 'laser_frame',
           'scan frame_id = laser_frame (matches physical /scan)')
     remap = plugin.find('ros/remapping')
-    check(remap is not None and remap.text == '~/scan:=/scan', 'scan remap to /scan')
+    check(remap is not None and remap.text == '~/out:=/scan',
+          'scan remapping ~/out:=/scan (official migration syntax)')
 
 print('== 6. robot footprint vs nav2 robot_radius ==')
 # chassis 0.30 x 0.24 -> half-diagonal = sqrt(0.15^2+0.12^2) = 0.192
