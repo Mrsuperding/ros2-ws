@@ -32,6 +32,8 @@ Maturo  differential-drive 小车的 ROS 2 工作空间（Humble）。覆盖从*
 
 整条链路分 **建图 → 存图 → 定位 → 导航** 四个阶段，小车只上传传感数据、接收速度指令，所有 TF 与算法都在上位机完成。
 
+> 下面的流程图使用 mermaid 绘制，GitHub 可直接渲染。如果所用工具不支持 mermaid，可查看已导出的静态图片（`docs/flow/`）：[端到端总图](docs/flow/3.1-end-to-end.svg) · [前端数据流](docs/flow/3.6-web-dataflow.svg) · [遥控](docs/flow/3.7-teleop.svg) · [导航](docs/flow/3.7-navigation.svg) · [从头建图](docs/flow/3.8-live-mapping.svg) · [连接与数据源](docs/flow/3.9-connection.svg) · [消息类型映射](docs/flow/3.10-message-types.svg) · [测试与自检](docs/flow/3.11-testing.svg)（SVG 矢量图，可任意缩放）。
+
 ### 3.1 端到端总图
 
 ```mermaid
@@ -311,10 +313,10 @@ flowchart TD
   START["页面加载<br/>settings（localStorage）"] --> SRC{"settings.source"}
   SRC -->|demo| DEMO["离线演示 DemoSource<br/>6×5 m 房间 · 360 线激光 · 导航跟随<br/>发布 /map /scan /odom /tf /tf_static<br/>/plan /particlecloud /amcl_pose /joint_states …"]
   SRC -->|ros| ROS["RosbridgeClient<br/>connect() → 自动重连（0.5 s 起，指数退避至 8 s）"]
-  MODE["物理世界 / 仿真世界<br/>各保存一个 rosbridge 地址"] -->|urls[mode]| ROS
+  MODE["物理世界 / 仿真世界<br/>各保存一个 rosbridge 地址"] -->|"urls[mode]"| ROS
   ROS -->|"ws://localhost:9090"| TUN["SSH 隧道 tunnel.py<br/>凭据取自环境变量"]
   TUN --> RB["rosbridge_websocket（远端）"]
-  ROS -->|"ws://<上位机>:9090"| RB
+  ROS -->|"ws://上位机IP:9090"| RB
   DEMO --> CONN["status = connected"]
   RB --> CONN
   CONN --> SUBS["订阅核心话题<br/>/odom /tf /tf_static /clock /battery_state<br/>/joint_states /navigate_to_pose/_action/*"]
