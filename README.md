@@ -25,6 +25,8 @@ Maturo  differential-drive 小车的 ROS 2 工作空间（Humble）。覆盖从*
 | 地图保存 | 两包均提供 | 把 `/map` 存成 Nav2 可用的标准 `pgm + yaml` |
 | 定位 | `maturo_map` | map_server 加载地图 + AMCL 粒子滤波重定位 |
 | 导航 | `maturo_map` | Nav2 规划器 / 控制器 / 行为树 / 平滑器 / 速度平滑，到点导航 |
+| 仿真 | `maturo_map` | `map_to_world` 把实车地图转成 Gazebo 世界，`sim.launch.py` 用同一套地图与参数预演导航 |
+| 前端可视化 | `web/` | 浏览器端 RViz / Gazebo 风格可视化与控制台：2D/3D 视口、导航与遥控、话题浏览、从头建图、离线演示 |
 
 ## 三、整体流程与数据流（流程图）
 
@@ -34,46 +36,65 @@ Maturo  differential-drive 小车的 ROS 2 工作空间（Humble）。覆盖从*
 
 ```mermaid
 flowchart TD
-  subgraph HW[硬件层]
+  subgraph HW[硬件层 / 仿真层]
     CAR["Maturo 小车<br/>雷达 / 轮式里程计 / IMU / 底盘"]
+    GZ["Gazebo 仿真<br/>gzserver + URDF 小车<br/>diff_drive + ray 插件"]
+    DEMO["浏览器离线演示<br/>DemoSource（6×5 m 房间仿真）"]
   end
   subgraph LINK[传输层]
     AGENT["micro-ROS agent<br/>Docker · host 网络 · UDP 8888 · Humble"]
+    RB["rosbridge_websocket<br/>ws://*:9090（含 rosapi）"]
+    TUN["SSH 隧道 tunnel.py<br/>本地 9090 → 远端 9090"]
   end
-  subgraph STAGE_A["阶段 A · 在线建图（slam_toolbox）"]
-    TF1["tf_bridge<br/>补 odom→base_link→laser_frame"]
+  subgraph ROS[ROS 2 上位机（Humble）]
+    TF["tf_bridge<br/>补 odom→base_link→laser_frame"]
     SLAM["slam_toolbox<br/>扫描匹配 + 图优化"]
-    VIEW["live_map 实时 PNG 预览"]
-    SAVE["save_map 保存地图"]
-    QUAL["map_quality 地图体检"]
-  end
-  MAP[("room.pgm + room.yaml")]
-  subgraph STAGE_B["阶段 B · AMCL 定位"]
+    SAVE["save_map / live_map / map_quality"]
     MS["map_server 加载地图"]
     AMCL["amcl 粒子滤波<br/>发布 map→odom"]
+    NAV["Nav2<br/>bt_navigator / planner / smoother<br/>controller / velocity_smoother / behavior"]
+    VS["velocity_smoother<br/>/cmd_vel"]
+    COST["costmap_2d<br/>global / local costmap"]
   end
-  subgraph STAGE_C["阶段 C · Nav2 到点导航"]
-    BT["bt_navigator 行为树"]
-    PL["planner_server 全局规划"]
-    SM["smoother_server 路径平滑"]
-    CT["controller_server 局部控制"]
-    VS["velocity_smoother 速度平滑"]
-    BEH["behavior_server 行为恢复"]
+  subgraph WEB[浏览器 · Maturo 可视化台（web/）]
+    CLIENT["rosbridge.js 客户端<br/>订阅 / 发布 / 服务 / 动作 / 重连 / 分片重组"]
+    STORE["store.js<br/>订阅管理 · 消息缓存 · TF 树 · Nav2 状态"]
+    V2["2D 视口（RViz 风格）<br/>render2d.js"]
+    V3["3D 世界（Gazebo 风格）<br/>displays3d.js + URDF 机器人"]
+    PANELS["Displays / 话题 / 导航 / 指标 / 遥控 / 检视"]
   end
-  GOAL["目标点 /navigate_to_pose"]
+  MAP[("room.pgm + room.yaml")]
 
   CAR -->|/scan /odom /imu| AGENT
-  AGENT --> TF1 --> SLAM
-  SLAM -->|/map| VIEW
-  SLAM --> SAVE --> MAP
-  SAVE --> QUAL
+  AGENT --> TF
+  TF --> SLAM
+  SLAM -->|/map| SAVE
+  SAVE --> MAP
+  SAVE --> QUAL["map_quality 地图体检"]
   MAP --> MS --> AMCL
-  GOAL --> BT
-  AMCL --> BT
-  BT --> PL --> SM --> CT --> VS
-  BEH -. 异常兜底接管 .-> CT
+  GZ -->|/scan /odom + TF| RB
+  AMCL --> NAV
+  COST --> NAV
+  NAV --> COST
+  NAV --> VS
   VS -->|/cmd_vel| CAR
+  NAV -->|/plan /local_plan /action 状态| RB
+  COST -->|/global_costmap/costmap<br/>/local_costmap/costmap| RB
+  SLAM -->|/map| RB
+  AMCL -->|/map→odom /particlecloud /amcl_pose| RB
+  TF -->|/tf /tf_static| RB
+  RB --- TUN
+  TUN --- CLIENT
+  DEMO --- CLIENT
+  CLIENT --> STORE
+  STORE --> V2
+  STORE --> V3
+  PANELS --> STORE
+  PANELS -->|/cmd_vel · /goal_pose · /initialpose · 取消| CLIENT
+  CLIENT -->|/cmd_vel| RB
 ```
+
+> 阶段 A/B/C 与 web 的对应关系：**建图**（A）在 2D 视图里看 `/map` 或用"从头建图"实时长图；**定位**（B）在图上点"初始位姿"发布 `/initialpose`，看粒子云收敛；**导航**（C）在图上点"导航目标"，看 `/plan`、代价地图与 Nav2 状态，全程可用遥控接管。
 
 ### 3.2 阶段 A：在线建图数据流
 
@@ -125,6 +146,258 @@ room.yaml ─→ map_server ─┐
 | A → B | `room.pgm + room.yaml` | `map_server` 加载 |
 | B → C | `map→odom` 定位位姿 | 规划器 / 控制器代价地图 |
 | C → 车 | `/cmd_vel` | 底盘执行，运动后再被 `/scan /odom` 观测，形成闭环 |
+| ROS → Web | 全部话题（`/map` `/scan` `/tf` `/plan` 代价地图 …） | `rosbridge_websocket` → 浏览器 `store.js` → 2D / 3D 视口 |
+| Web → ROS | `/cmd_vel`（遥控）、`/goal_pose` 或 NavigateToPose（导航目标）、`/initialpose`（初始位姿）、取消 | 底盘 / `bt_navigator` / `amcl` |
+
+### 3.6 前端可视化台内部数据流
+
+浏览器端只依赖一条 WebSocket 连接；所有显示都从同一个消息缓存取数据，TF 树把各坐标系统一到 Fixed Frame。
+
+```mermaid
+flowchart LR
+  subgraph SRC[数据源]
+    WS["rosbridge_websocket<br/>rosbridge v2 协议（JSON）"]
+    DEMO["离线演示 DemoSource<br/>同接口：subscribe / publish / callService"]
+  end
+  subgraph CLIENT[rosbridge.js]
+    SUB["subscribe<br/>type + QoS"]
+    PUB["publish<br/>advertise 一次 + publish"]
+    SVC["call_service<br/>rosapi：话题列表 / 参数"]
+    ACT["send_action_goal<br/>cancel_action_goal"]
+    FRAG["fragment 分片重组"]
+  end
+  subgraph STORE[store.js]
+    ONMSG["onMessage(msg, topic)"]
+    MSGS["msgs[topic]<br/>最新消息（shallowReactive）"]
+    META["meta[topic]<br/>频率 / 计数 / 类型"]
+    TF["FrameTree<br/>viz/frames.js"]
+    STATE["state<br/>odom · simTime · rtf · battery · nav"]
+    REFC["引用计数订阅<br/>显示层 / 检视器 / 核心话题"]
+  end
+  subgraph VIZ[显示层]
+    REG["registry.js<br/>显示类型 · 默认显示 · 属性 schema"]
+    DISP["settings.displays<br/>enabled / topic / props / show3d"]
+    R2["render2d.js<br/>2D 图层渲染"]
+    R3["displays3d.js<br/>Three.js 显示对象"]
+    LM["LocalOccupancyGrid<br/>从头建图（viz/localmap.js）"]
+  end
+  subgraph VIEW[视图]
+    V2["Viewport2D<br/>平移缩放 · 工具 · HUD"]
+    V3["Viewport3D<br/>相机预设 · 光照阴影 · URDF 机器人"]
+    PANEL["面板<br/>Displays / 话题 / 导航 / 指标 / 遥控 / 检视"]
+  end
+
+  WS ---> SUB & FRAG
+  DEMO ---> SUB
+  FRAG --> ONMSG
+  SUB --> ONMSG
+  ONMSG --> MSGS
+  ONMSG --> META
+  ONMSG -->|"/tf /tf_static"| TF
+  ONMSG -->|"/odom /clock /battery_state"| STATE
+  ONMSG -->|"action status / feedback"| STATE
+  ONMSG -->|"/scan（LaserScan 显示的话题）"| LM
+  TF -->|"传感器位姿"| LM
+  LM -->|"2 Hz 刷新"| MSGS
+  PANEL --> DISP
+  DISP -->|syncDisplayTopics| REFC
+  REFC --> SUB
+  DISP --> R2
+  DISP --> R3
+  MSGS --> R2
+  MSGS --> R3
+  TF --> R2
+  TF --> R3
+  STATE --> R2
+  R2 --> V2
+  R3 --> V3
+  STATE --> PANEL
+  MSGS -->|检视器 JSON| PANEL
+  PANEL -->|遥控 / 导航 / 初始位姿| PUB
+  PANEL -->|导航目标（动作方式）| ACT
+  V2 -->|点击设位姿 / 目标| PUB
+  PANEL -->|切换连接 / 刷新话题| SVC
+  PUB --> WS
+  SVC --> WS
+  ACT --> WS
+  PUB --> DEMO
+```
+
+各显示类型的订阅 QoS 与 2D / 3D 支持情况见 [`web/README.md`](web/README.md)“支持的消息类型”。
+
+### 3.7 遥控与导航控制流
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant U as 用户
+  participant V as 遥控面板 / 键盘
+  participant S as store.js
+  participant C as rosbridge.js
+  participant R as rosbridge
+  participant D as 底盘（实车 micro-ROS / Gazebo diff_drive）
+
+  U->>V: 按住方向键（或 W/S/A/D）
+  V->>S: drive(v, w)，每 100 ms
+  S->>C: publish('/cmd_vel', Twist)
+  C->>R: advertise（仅首次）+ publish
+  R->>D: /cmd_vel（RELIABLE）
+  D-->>R: /odom · /scan · /tf
+  R-->>C: publish op
+  C->>S: onMessage → state.odom / 激光 / TF
+  S-->>V: 指标与视图更新（机器人模型随 TF 移动）
+  U->>V: 松开 / 空格 / 窗口失焦
+  V->>S: stop() → Twist(0, 0)
+```
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant U as 用户
+  participant V as 2D 视口 / 导航面板
+  participant S as store.js
+  participant R as rosbridge
+  participant N as Nav2 bt_navigator
+  participant P as planner → smoother → controller → velocity_smoother
+
+  U->>V: 选择"导航目标"，在地图上点击并拖拽定向
+  V->>S: sendNavGoal({x, y, yaw})
+  alt 下发方式 = /goal_pose 话题
+    S->>R: publish('/goal_pose', PoseStamped, frame=Fixed Frame)
+    R->>N: bt_navigator 订阅 /goal_pose
+  else 下发方式 = NavigateToPose 动作
+    S->>R: send_action_goal（失败自动回退到话题）
+  end
+  N->>P: 规划 → 平滑 → 跟踪 → 速度平滑
+  P->>R: /plan · /local_plan · /cmd_vel
+  N->>R: /navigate_to_pose/_action/status · feedback
+  R-->>S: 状态（已接受 / 执行中 / 已到达…）· 剩余距离 · ETA
+  S-->>V: 状态徽标 + 路径 / 代价地图叠加层
+  U->>V: 取消
+  S->>R: cancel_action_goal + /navigate_to_pose/_cancel (GoalID)
+```
+
+初始位姿：在 2D 视图选"初始位姿"点击拖拽 → `publish('/initialpose', PoseWithCovarianceStamped)` → `amcl` 重新撒粒子 → `/particlecloud` 与 `/amcl_pose` 更新。
+
+### 3.8 从头建图（浏览器端实时地图）
+
+`/map` 是锁存话题，页面一连上就会显示 slam_toolbox 已累计的完整地图。"从头建图"改为在浏览器里用激光实时构建显示用的地图（只影响显示，不改变 slam_toolbox）。
+
+```mermaid
+flowchart TD
+  B["点击 从头建图<br/>startLocalMap()"] --> G["新建 LocalOccupancyGrid<br/>0.05 m 栅格 · 40 m × 40 m<br/>以当前机器人位置为中心"]
+  G --> SRC["mapState.source = local"]
+  SCAN["/scan（或 LaserScan 显示<br/>配置的话题，如 /scan_clean）"] --> POSE["传感器位姿 = TF(laser_frame → map)<br/>TF 不可用时用 /odom + 0.17 m 偏移近似"]
+  POSE --> FILT{"过滤"}
+  FILT -->|"距离低于最小距离（默认 0.25 m）<br/>通常是打到了车身"| DROP["忽略"]
+  FILT -->|"距离达到 range_max（无回波）"| DROP
+  FILT -->|有效| RAY["Bresenham 栅格射线"]
+  RAY -->|"沿途格子 −0.4"| LO["log-odds 累积（钳位 ±4）"]
+  RAY -->|"终点格子 +0.85"| LO
+  LO -->|"高于 1.2（至少 2 次命中）"| OCC["障碍 100"]
+  LO -->|"低于 −0.4"| FREE["空闲 0"]
+  LO -->|其它| UNK["未知 −1（透明显示）"]
+  OCC & FREE & UNK --> MSG["OccupancyGrid 消息<br/>每 500 ms 刷新"]
+  MSG --> V2["2D 地图图层"]
+  MSG --> V3["3D 贴图平面 + 挤出墙体"]
+  C["点击 清空"] -->|reset| G
+  S["点击 显示服务器地图"] -->|source = server| M["msgs['/map']<br/>slam_toolbox / map_server"]
+```
+
+### 3.9 连接与数据源
+
+```mermaid
+flowchart TD
+  START["页面加载<br/>settings（localStorage）"] --> SRC{"settings.source"}
+  SRC -->|demo| DEMO["离线演示 DemoSource<br/>6×5 m 房间 · 360 线激光 · 导航跟随<br/>发布 /map /scan /odom /tf /tf_static<br/>/plan /particlecloud /amcl_pose /joint_states …"]
+  SRC -->|ros| ROS["RosbridgeClient<br/>connect() → 自动重连（0.5 s 起，指数退避至 8 s）"]
+  MODE["物理世界 / 仿真世界<br/>各保存一个 rosbridge 地址"] -->|urls[mode]| ROS
+  ROS -->|"ws://localhost:9090"| TUN["SSH 隧道 tunnel.py<br/>凭据取自环境变量"]
+  TUN --> RB["rosbridge_websocket（远端）"]
+  ROS -->|"ws://<上位机>:9090"| RB
+  DEMO --> CONN["status = connected"]
+  RB --> CONN
+  CONN --> SUBS["订阅核心话题<br/>/odom /tf /tf_static /clock /battery_state<br/>/joint_states /navigate_to_pose/_action/*"]
+  CONN --> DISP["按显示列表订阅（引用计数）"]
+  CONN --> API["rosapi：话题列表 / /robot_description<br/>失败时仅显示已订阅话题，URDF 用内置副本"]
+  SUBS & DISP & API --> STORE["store.js"]
+```
+
+### 3.10 消息类型与显示的对应
+
+```mermaid
+flowchart LR
+  subgraph MSG[话题消息]
+    M1["nav_msgs/OccupancyGrid"]
+    M2["nav_msgs/Path"]
+    M3["sensor_msgs/LaserScan"]
+    M4["geometry_msgs/PoseArray"]
+    M5["geometry_msgs/PoseWithCovarianceStamped"]
+    M6["geometry_msgs/PoseStamped"]
+    M7["tf2_msgs/TFMessage"]
+    M8["visualization_msgs/Marker<br/>MarkerArray"]
+    M9["sensor_msgs/PointCloud2"]
+    M10["sensor_msgs/Image"]
+    M11["nav_msgs/Odometry · GridCells<br/>sensor_msgs/Range · PolygonStamped"]
+    M12["其它类型"]
+  end
+  subgraph D2[2D 视图]
+    A1["地图 / 代价地图贴图"]
+    A2["路径折线"]
+    A3["激光点 / 射线"]
+    A4["粒子点 / 箭头"]
+    A5["位姿箭头 + 协方差椭圆"]
+    A6["TF 坐标轴 / 帧名"]
+    A7["箭头 / 立方体 / 球 / 圆柱 / 折线 / 点"]
+    A8["点云"]
+    A9["图像画中画"]
+    A10["轨迹 / 栅格 / 测距弧 / 多边形"]
+    A11["消息检视器（JSON）"]
+  end
+  subgraph D3[3D 世界]
+    B1["贴图平面 + 挤出墙体"]
+    B2["贴地带状路径"]
+    B3["点 / 射线"]
+    B4["点云粒子"]
+    B5["箭头 + 椭圆"]
+    B6["坐标轴"]
+    B7["几何体 / 箭头 / 线 / 点"]
+    B8["点云"]
+  end
+  M1 --> A1 --> B1
+  M2 --> A2 --> B2
+  M3 --> A3 --> B3
+  M4 --> A4 --> B4
+  M5 --> A5 --> B5
+  M6 --> A5 --> B5
+  M7 --> A6 --> B6
+  M8 --> A7 --> B7
+  M9 --> A8 --> B8
+  M10 --> A9
+  M11 --> A10
+  M12 --> A11
+```
+
+### 3.11 验证与自检流程
+
+```mermaid
+flowchart LR
+  UT["npm test<br/>Node 单元测试<br/>几何 · TF · 配色 · 栅格预处理<br/>实时地图 · 点云解码 · 机器人模型"]
+  BUILD["npm run build<br/>生产构建"]
+  SMOKE["tools/smoke-test.ps1<br/>无头 Edge 打开 ?debug=1"]
+  FAKE["tools/fake_rosbridge.py<br/>无 ROS 时模拟 rosbridge"]
+  REPORT["debugReport.js<br/>连接状态 · 话题频率 · TF 链<br/>2D 像素分类 · WebGL 统计"]
+  P1["导航目标链路<br/>下发 → 路径 → 执行中"]
+  P2["遥控按钮链路<br/>按钮可用 → /cmd_vel → 位移"]
+  P3["地图方向探针<br/>已知障碍 / 空闲坐标取色"]
+  P4["从头建图探针<br/>激光长出墙体"]
+  SHOT["tools/analyze-shot.py<br/>截图颜色分类统计"]
+  UT --> BUILD --> SMOKE
+  FAKE -->|ROS 模式 -RosUrl| SMOKE
+  SMOKE --> REPORT
+  REPORT --> P1 & P2 & P3 & P4
+  SMOKE -->|-Shot| SHOT
+```
 
 ## 四、仓库目录结构
 
