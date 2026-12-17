@@ -1,337 +1,336 @@
 <script setup>
-import { ref, reactive, onMounted, onUnmounted, computed } from 'vue'
-import { RosbridgeClient } from './rosbridge.js'
-import MapCanvas from './components/MapCanvas.vue'
-import GazeboView from './components/GazeboView.vue'
-import MetricCard from './components/MetricCard.vue'
-import ModeSwitch from './components/ModeSwitch.vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { settings, state, tf, tfVersion, connect, disconnect, syncDisplayTopics } from './ros/store.js'
+import DisplaysPanel from './components/DisplaysPanel.vue'
+import TopicBrowser from './components/TopicBrowser.vue'
+import MessageInspector from './components/MessageInspector.vue'
+import NavPanel from './components/NavPanel.vue'
+import MetricsPanel from './components/MetricsPanel.vue'
+import TeleopPanel from './components/TeleopPanel.vue'
+import ConnectionDialog from './components/ConnectionDialog.vue'
+import Viewport2D from './components/Viewport2D.vue'
+import Viewport3D from './components/Viewport3D.vue'
 
-// ---------- rosbridge connection ----------
-// via SSH tunnel (corporate network blocks direct 9090); see web/tunnel.py
-const rosUrl = ref('ws://localhost:9090')
-const connStatus = ref('disconnected')
-const ros = new RosbridgeClient(rosUrl.value)
-ros.onStatus = (s) => (connStatus.value = s)
-
-// ---------- live metrics ----------
-const odom = reactive({ x: 0, y: 0, yaw: 0, v: 0, w: 0 })
-const scan = reactive({ min: 0, count: 0 })
-const battery = reactive({ percent: null, voltage: null })
-const clock = reactive({ simTime: 0 })
-const mapData = ref(null)
-const mapReceived = ref(false)
-const scanMsg = ref(null) // raw LaserScan for 3D ray rendering
-
-// ---------- view mode: 2D map / 3D gazebo ----------
-const view = ref('3d')
-
-// ---------- mode ----------
-const mode = ref('simulation')
-
-const unsubs = []
-onMounted(async () => {
-  try {
-    await ros.connect()
-  } catch (e) {
-    connStatus.value = 'error'
-  }
-  unsubs.push(
-    ros.subscribe('/odom', (m) => {
-      odom.x = m.pose.pose.position.x
-      odom.y = m.pose.pose.position.y
-      const q = m.pose.pose.orientation
-      odom.yaw = Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
-      odom.v = m.twist.twist.linear.x
-      odom.w = m.twist.twist.angular.z
-    }),
-    // /scan is BEST_EFFORT sensor data
-    ros.subscribe('/scan', (m) => {
-      const valid = m.ranges.filter((r) => Number.isFinite(r) && r > m.range_min)
-      scan.min = valid.length ? Math.min(...valid) : 0
-      scan.count = m.ranges.length
-      scanMsg.value = m
-    }),
-    ros.subscribe('/battery_state', (m) => {
-      battery.percent = m.percentage
-      battery.voltage = m.voltage
-    }),
-    // /map is latched (transient_local + reliable) - needs matching QoS
-    ros.subscribe('/map', (m) => {
-      mapReceived.value = true
-      mapData.value = {
-        width: m.info.width,
-        height: m.info.height,
-        resolution: m.info.resolution,
-        origin: m.info.origin.position,
-        data: m.data,
-      }
-    }, { durability: 'transient_local', reliability: 'reliable' }),
-    ros.subscribe('/clock', (m) => {
-      clock.simTime = m.clock.sec
-    }),
-  )
-})
-
-onUnmounted(() => {
-  unsubs.forEach((u) => u && u())
-  ros.disconnect()
-})
-
-// ---------- teleop ----------
-// Hold-to-drive: publish Twist continuously while a button is held,
-// auto-stop (zero Twist) on release. Single-shot clicks made teleop
-// feel unresponsive because cmd_vel is not latched by the driver.
-const teleop = reactive({ linear: 0.15, angular: 0.3 })
-let holdTimer = null
-function drive(v, w) {
-  ros.publish('/cmd_vel', 'geometry_msgs/msg/Twist', {
-    linear: { x: v, y: 0, z: 0 },
-    angular: { x: 0, y: 0, z: w },
-  })
-}
-function startHold(v, w) {
-  stopHold()
-  drive(v, w)
-  holdTimer = setInterval(() => drive(v, w), 100)
-}
-function stopHold() {
-  if (holdTimer) {
-    clearInterval(holdTimer)
-    holdTimer = null
-  }
-  drive(0, 0)
-}
-function stop() {
-  stopHold()
-}
-onUnmounted(() => {
-  if (holdTimer) clearInterval(holdTimer)
-})
+const tool = ref('pan') // pan | goal | initial
+const tab = ref('topics')
+const connDlg = ref(null)
+const inspector = ref(null)
+const toast = ref('')
+let toastTimer = null
 
 const connClass = computed(() =>
-  connStatus.value === 'connected' ? 'ok' : connStatus.value.startsWith('error') ? 'bad' : 'warn',
+  state.status === 'connected' ? 'ok' : state.status === 'connecting' || state.status === 'reconnecting' ? 'warn' : 'bad',
 )
+const connText = computed(() => {
+  const base = { connected: '已连接', connecting: '连接中', reconnecting: '重连中', disconnected: '未连接' }[state.status] || state.status
+  const src = settings.source === 'demo' ? '演示' : settings.mode === 'simulation' ? '仿真' : '实车'
+  return `${src} · ${base}`
+})
+
+const fixedFrames = computed(() => {
+  tfVersion.value // TF 树本身不是响应式对象，依赖版本号触发更新
+  const s = new Set(['map', 'odom', ...tf.names()])
+  return [...s]
+})
+
+function showToast(msg, kind = 'info') {
+  toast.value = msg
+  toast.kind = kind
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (toast.value = ''), 2200)
+}
+
+function onPosePublished({ kind, ok }) {
+  if (!ok) return showToast('未连接，无法发布', 'bad')
+  showToast(kind === 'goal' ? '已发布导航目标' : '已发布初始位姿', 'ok')
+}
+
+function inspect(t) {
+  tab.value = 'inspect'
+  inspector.value?.pin(t)
+}
+
+function onModeChange(m) {
+  settings.mode = m
+  if (settings.source === 'ros' && state.status !== 'disconnected') connect()
+}
+
+function onKey(ev) {
+  if (ev.code === 'Escape') tool.value = 'pan'
+}
+
+// 显示列表变化 -> 同步话题订阅
+watch(
+  () => settings.displays.map((d) => d.id + d.enabled + d.topic + d.kind).join('|'),
+  () => syncDisplayTopics(settings.displays),
+)
+
+onMounted(() => {
+  window.addEventListener('keydown', onKey)
+  syncDisplayTopics(settings.displays)
+  if (settings.autoConnect) connect() // 默认进入离线演示；可在连接设置中切换到 rosbridge
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKey)
+  disconnect()
+})
 </script>
 
 <template>
-  <div class="dashboard">
+  <div class="app">
     <header class="topbar">
       <div class="brand">
         <span class="logo">M</span>
-        <h1>Maturo 监控面板</h1>
+        <div>
+          <h1>Maturo 可视化台</h1>
+          <span class="sub">Web RViz · Gazebo</span>
+        </div>
       </div>
-      <ModeSwitch v-model="mode" />
-      <span class="conn" :class="connClass">
-        <span class="dot" />{{ connStatus }}
-      </span>
+
+      <button class="conn" :class="connClass" title="连接设置" @click="connDlg.toggle()">
+        <span class="dot" />{{ connText }}
+      </button>
+
+      <div class="seg" title="物理世界 / 仿真世界：切换 rosbridge 地址（实车 / 仿真）">
+        <button :class="{ active: settings.mode === 'physical' }" @click="onModeChange('physical')">物理世界</button>
+        <button :class="{ active: settings.mode === 'simulation' }" @click="onModeChange('simulation')">仿真世界</button>
+      </div>
+
+      <span class="grow" />
+
+      <label class="frame">Fixed Frame
+        <select v-model="settings.fixedFrame">
+          <option v-for="f in fixedFrames" :key="f" :value="f">{{ f }}</option>
+        </select>
+      </label>
+
+      <div class="seg">
+        <button :class="{ active: settings.view === '2d' }" @click="settings.view = '2d'">2D 地图</button>
+        <button :class="{ active: settings.view === '3d' }" @click="settings.view = '3d'">3D 世界</button>
+      </div>
     </header>
 
     <main class="layout">
-      <!-- 左：地图 -->
-      <section class="panel map-panel">
-        <div class="panel-head">
-          <h2>{{ view === '3d' ? 'Gazebo 3D 世界' : '地图 / 激光 / 机器人' }}</h2>
-          <div class="view-toggle">
-            <button :class="{ active: view === '2d' }" @click="view = '2d'">2D 地图</button>
-            <button :class="{ active: view === '3d' }" @click="view = '3d'">3D 世界</button>
-          </div>
-          <span v-if="mapReceived" class="badge ok">地图已加载</span>
-          <span v-else class="badge warn">等待 /map</span>
-        </div>
-        <GazeboView v-if="view === '3d'" :map="mapData" :odom="odom" :scan-msg="scanMsg" />
-        <MapCanvas v-else :map="mapData" :odom="odom" :scan="scan" />
+      <aside class="left">
+        <DisplaysPanel :topics="state.topics" />
+      </aside>
+
+      <section class="center panel">
+        <Viewport2D v-if="settings.view === '2d'" :tool="tool" :displays="settings.displays" :fixed-frame="settings.fixedFrame" @pose-published="onPosePublished" />
+        <Viewport3D v-else :displays="settings.displays" :fixed-frame="settings.fixedFrame" />
       </section>
 
-      <!-- 右：指标 + 遥控 -->
-      <aside class="sidebar">
-        <section class="panel">
-          <div class="panel-head"><h2>实时指标</h2></div>
-          <div class="metrics">
-            <MetricCard label="位置 x" :value="odom.x.toFixed(2)" unit="m" />
-            <MetricCard label="位置 y" :value="odom.y.toFixed(2)" unit="m" />
-            <MetricCard label="朝向" :value="(odom.yaw * 57.3).toFixed(1)" unit="°" />
-            <MetricCard label="线速度" :value="odom.v.toFixed(2)" unit="m/s" />
-            <MetricCard label="角速度" :value="odom.w.toFixed(2)" unit="rad/s" />
-            <MetricCard label="最近障碍" :value="scan.min.toFixed(2)" unit="m" />
-            <MetricCard label="雷达点数" :value="scan.count" unit="" />
-            <MetricCard
-              label="电量"
-              :value="battery.percent != null ? (battery.percent * 100).toFixed(0) : '--'"
-              unit="%"
-            />
-            <MetricCard label="仿真时间" :value="clock.simTime" unit="s" />
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head"><h2>遥控</h2></div>
-          <div class="teleop">
-            <div class="speeds">
-              <label>线速度 <input v-model.number="teleop.linear" type="range" min="0.05" max="0.5" step="0.05" /> {{ teleop.linear }} m/s</label>
-              <label>角速度 <input v-model.number="teleop.angular" type="range" min="0.1" max="1.0" step="0.1" /> {{ teleop.angular }} rad/s</label>
-            </div>
-            <div class="pad">
-              <button
-                class="dir up"
-                @pointerdown.prevent="startHold(teleop.linear, 0)"
-                @pointerup.prevent="stopHold()"
-                @pointerleave="stopHold()"
-              >▲</button>
-              <div class="row">
-                <button
-                  class="dir left"
-                  @pointerdown.prevent="startHold(0, teleop.angular)"
-                  @pointerup.prevent="stopHold()"
-                  @pointerleave="stopHold()"
-                >◀</button>
-                <button class="stop" @click="stop()">■</button>
-                <button
-                  class="dir right"
-                  @pointerdown.prevent="startHold(0, -teleop.angular)"
-                  @pointerup.prevent="stopHold()"
-                  @pointerleave="stopHold()"
-                >▶</button>
-              </div>
-              <button
-                class="dir down"
-                @pointerdown.prevent="startHold(-teleop.linear, 0)"
-                @pointerup.prevent="stopHold()"
-                @pointerleave="stopHold()"
-              >▼</button>
-            </div>
-          </div>
-        </section>
+      <aside class="right panel">
+        <nav class="tabs">
+          <button v-for="t in [['topics', '话题'], ['nav', '导航'], ['metrics', '指标'], ['teleop', '遥控'], ['inspect', '检视']]" :key="t[0]" :class="{ active: tab === t[0] }" @click="tab = t[0]">{{ t[1] }}</button>
+        </nav>
+        <div class="tab-body">
+          <TopicBrowser v-show="tab === 'topics'" @inspect="inspect" />
+          <NavPanel v-show="tab === 'nav'" v-model:tool="tool" />
+          <div v-show="tab === 'metrics'" class="scroll"><MetricsPanel /></div>
+          <div v-show="tab === 'teleop'" class="scroll"><TeleopPanel /></div>
+          <MessageInspector v-show="tab === 'inspect'" ref="inspector" />
+        </div>
       </aside>
     </main>
+
+    <ConnectionDialog ref="connDlg" />
+    <transition name="fade">
+      <div v-if="toast" class="toast" :class="toast.kind">{{ toast }}</div>
+    </transition>
   </div>
 </template>
 
 <style scoped>
-.dashboard {
-  font-family: 'Segoe UI', system-ui, sans-serif;
-  color: #e8eaed;
-  background: #0f1115;
-  min-height: 100vh;
-  padding: 20px 24px;
-  box-sizing: border-box;
+.app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
 }
 
-/* ---- top bar ---- */
 .topbar {
   display: flex;
   align-items: center;
-  gap: 20px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid #23262d;
-  margin-bottom: 16px;
+  gap: 14px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
 }
-.brand { display: flex; align-items: center; gap: 10px; }
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
 .logo {
-  width: 34px; height: 34px;
-  display: grid; place-items: center;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
   background: linear-gradient(135deg, #2b6cb0, #1a365d);
   border-radius: 8px;
-  font-weight: 700; font-size: 18px; color: #fff;
-}
-.topbar h1 { font-size: 17px; margin: 0; font-weight: 600; }
-.conn {
-  margin-left: auto;
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12px; padding: 5px 12px;
-  border-radius: 999px;
-  background: #1d2025;
-  border: 1px solid #2c313a;
-}
-.conn .dot { width: 8px; height: 8px; border-radius: 50%; background: #888; }
-.conn.ok .dot { background: #34d399; box-shadow: 0 0 6px #34d399; }
-.conn.bad .dot { background: #f87171; }
-.conn.warn .dot { background: #fbbf24; }
-
-/* ---- layout ---- */
-.layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
-  gap: 16px;
-  align-items: start;
-}
-.sidebar { display: flex; flex-direction: column; gap: 16px; }
-
-/* ---- panels ---- */
-.panel {
-  background: #16181d;
-  border: 1px solid #23262d;
-  border-radius: 10px;
-  padding: 14px;
-}
-.panel-head {
-  display: flex; align-items: center; gap: 10px;
-  margin-bottom: 10px;
-}
-.panel-head h2 {
-  font-size: 13px; margin: 0;
-  color: #9aa3b2; font-weight: 600;
-  text-transform: uppercase; letter-spacing: 0.5px;
-}
-.badge {
-  font-size: 11px; padding: 2px 8px; border-radius: 999px;
-}
-.badge.ok { background: #14351f; color: #34d399; }
-.badge.warn { background: #3a331b; color: #fbbf24; }
-
-/* ---- 2D/3D view toggle ---- */
-.view-toggle {
-  display: inline-flex;
-  border: 1px solid #2c313a;
-  border-radius: 8px;
-  overflow: hidden;
-  margin-left: auto;
-}
-.view-toggle button {
-  background: #1d2025;
-  color: #9aa3b2;
-  border: none;
-  padding: 4px 12px;
-  font-size: 12px;
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s;
-}
-.view-toggle button.active {
-  background: #2b6cb0;
+  font-weight: 700;
+  font-size: 17px;
   color: #fff;
 }
+.brand h1 {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.1;
+}
+.sub {
+  font-size: 10.5px;
+  color: var(--text-mute);
+  letter-spacing: 0.5px;
+}
+.conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-2);
+  color: var(--text);
+}
+.conn .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #888;
+}
+.conn.ok .dot {
+  background: var(--ok);
+  box-shadow: 0 0 6px var(--ok);
+}
+.conn.bad .dot {
+  background: var(--bad);
+}
+.conn.warn .dot {
+  background: var(--warn);
+}
+.seg {
+  display: inline-flex;
+  background: var(--panel-2);
+  border: 1px solid var(--border-2);
+  border-radius: 8px;
+  padding: 3px;
+  gap: 2px;
+}
+.seg button {
+  padding: 4px 12px;
+  background: transparent;
+  color: var(--text-dim);
+  border: none;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+.seg button.active {
+  background: var(--accent);
+  color: #fff;
+}
+.grow {
+  flex: 1;
+}
+.frame {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
 
-/* ---- metrics ---- */
-.metrics {
+.layout {
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  grid-template-columns: 270px minmax(0, 1fr) 360px;
+  gap: 10px;
+  padding: 10px;
+}
+.left {
+  min-height: 0;
+}
+.center {
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+}
+.right {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+}
+.tabs button {
+  flex: 1;
+  padding: 9px 0;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+.tabs button.active {
+  color: var(--accent-2);
+  border-bottom-color: var(--accent);
+}
+.tab-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+.tab-body > * {
+  position: absolute;
+  inset: 0;
+}
+.scroll {
+  overflow: auto;
+}
+.scroll :deep(.panel) {
+  border: none;
 }
 
-/* ---- teleop ---- */
-.speeds { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
-.speeds label {
-  display: flex; align-items: center; gap: 8px;
-  font-size: 12px; color: #9aa3b2;
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  border-radius: 8px;
+  background: var(--panel-3);
+  border: 1px solid var(--border-2);
+  font-size: 13px;
+  z-index: 60;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
 }
-.speeds input[type='range'] { flex: 1; accent-color: #2b6cb0; }
-.pad { display: flex; flex-direction: column; gap: 8px; align-items: center; }
-.pad .row { display: flex; gap: 8px; }
-.pad button {
-  min-width: 64px; padding: 12px 0;
-  background: #23262d; color: #e8eaed;
-  border: 1px solid #2c313a; border-radius: 8px;
-  cursor: pointer; font-size: 16px;
-  transition: background 0.15s;
+.toast.ok {
+  border-color: var(--ok);
+  color: var(--ok);
 }
-.pad button:hover { background: #2c313a; }
-.pad button:active { background: #2b6cb0; }
-.pad button.stop {
-  background: #3a1d1d; border-color: #5a2d2d; color: #f87171;
+.toast.bad {
+  border-color: var(--bad);
+  color: var(--bad);
 }
-.pad button.stop:hover { background: #4a2323; }
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.2s;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
 
-/* responsive: narrow screens stack vertically */
-@media (max-width: 900px) {
-  .layout { grid-template-columns: 1fr; }
+@media (max-width: 1100px) {
+  .layout {
+    grid-template-columns: 220px minmax(0, 1fr) 300px;
+  }
 }
 </style>
