@@ -204,9 +204,13 @@ function animate() {
   if (disposed) return
   raf = requestAnimationFrame(animate)
   // update robot pose (map frame: x east, y north -> three x, -z)
+  // map yaw is CCW around +z; three y-rotation is CCW around +y which
+  // maps three x -> three z, i.e. map x -> map -y. So map yaw equals
+  // +rotation.y (NOT -yaw: z is already flipped via -z, double negation
+  // mirrored the heading).
   if (robotGroup) {
     robotGroup.position.set(props.odom.x, 0, -props.odom.y)
-    robotGroup.rotation.y = -props.odom.yaw
+    robotGroup.rotation.y = props.odom.yaw
   }
   updateLaser()
   controls.update()
