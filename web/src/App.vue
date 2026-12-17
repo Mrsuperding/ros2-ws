@@ -2,6 +2,7 @@
 import { ref, reactive, onMounted, onUnmounted, computed } from 'vue'
 import { RosbridgeClient } from './rosbridge.js'
 import MapCanvas from './components/MapCanvas.vue'
+import GazeboView from './components/GazeboView.vue'
 import MetricCard from './components/MetricCard.vue'
 import ModeSwitch from './components/ModeSwitch.vue'
 
@@ -19,6 +20,10 @@ const battery = reactive({ percent: null, voltage: null })
 const clock = reactive({ simTime: 0 })
 const mapData = ref(null)
 const mapReceived = ref(false)
+const scanMsg = ref(null) // raw LaserScan for 3D ray rendering
+
+// ---------- view mode: 2D map / 3D gazebo ----------
+const view = ref('3d')
 
 // ---------- mode ----------
 const mode = ref('simulation')
@@ -44,6 +49,7 @@ onMounted(async () => {
       const valid = m.ranges.filter((r) => Number.isFinite(r) && r > m.range_min)
       scan.min = valid.length ? Math.min(...valid) : 0
       scan.count = m.ranges.length
+      scanMsg.value = m
     }),
     ros.subscribe('/battery_state', (m) => {
       battery.percent = m.percentage
@@ -72,16 +78,35 @@ onUnmounted(() => {
 })
 
 // ---------- teleop ----------
+// Hold-to-drive: publish Twist continuously while a button is held,
+// auto-stop (zero Twist) on release. Single-shot clicks made teleop
+// feel unresponsive because cmd_vel is not latched by the driver.
 const teleop = reactive({ linear: 0.15, angular: 0.3 })
+let holdTimer = null
 function drive(v, w) {
   ros.publish('/cmd_vel', 'geometry_msgs/msg/Twist', {
     linear: { x: v, y: 0, z: 0 },
     angular: { x: 0, y: 0, z: w },
   })
 }
-function stop() {
+function startHold(v, w) {
+  stopHold()
+  drive(v, w)
+  holdTimer = setInterval(() => drive(v, w), 100)
+}
+function stopHold() {
+  if (holdTimer) {
+    clearInterval(holdTimer)
+    holdTimer = null
+  }
   drive(0, 0)
 }
+function stop() {
+  stopHold()
+}
+onUnmounted(() => {
+  if (holdTimer) clearInterval(holdTimer)
+})
 
 const connClass = computed(() =>
   connStatus.value === 'connected' ? 'ok' : connStatus.value.startsWith('error') ? 'bad' : 'warn',
@@ -105,11 +130,16 @@ const connClass = computed(() =>
       <!-- 左：地图 -->
       <section class="panel map-panel">
         <div class="panel-head">
-          <h2>地图 / 激光 / 机器人</h2>
+          <h2>{{ view === '3d' ? 'Gazebo 3D 世界' : '地图 / 激光 / 机器人' }}</h2>
+          <div class="view-toggle">
+            <button :class="{ active: view === '2d' }" @click="view = '2d'">2D 地图</button>
+            <button :class="{ active: view === '3d' }" @click="view = '3d'">3D 世界</button>
+          </div>
           <span v-if="mapReceived" class="badge ok">地图已加载</span>
           <span v-else class="badge warn">等待 /map</span>
         </div>
-        <MapCanvas :map="mapData" :odom="odom" :scan="scan" />
+        <GazeboView v-if="view === '3d'" :map="mapData" :odom="odom" :scan-msg="scanMsg" />
+        <MapCanvas v-else :map="mapData" :odom="odom" :scan="scan" />
       </section>
 
       <!-- 右：指标 + 遥控 -->
@@ -141,13 +171,33 @@ const connClass = computed(() =>
               <label>角速度 <input v-model.number="teleop.angular" type="range" min="0.1" max="1.0" step="0.1" /> {{ teleop.angular }} rad/s</label>
             </div>
             <div class="pad">
-              <button class="dir up" @click="drive(teleop.linear, 0)">▲</button>
+              <button
+                class="dir up"
+                @pointerdown.prevent="startHold(teleop.linear, 0)"
+                @pointerup.prevent="stopHold()"
+                @pointerleave="stopHold()"
+              >▲</button>
               <div class="row">
-                <button class="dir left" @click="drive(0, teleop.angular)">◀</button>
+                <button
+                  class="dir left"
+                  @pointerdown.prevent="startHold(0, teleop.angular)"
+                  @pointerup.prevent="stopHold()"
+                  @pointerleave="stopHold()"
+                >◀</button>
                 <button class="stop" @click="stop()">■</button>
-                <button class="dir right" @click="drive(0, -teleop.angular)">▶</button>
+                <button
+                  class="dir right"
+                  @pointerdown.prevent="startHold(0, -teleop.angular)"
+                  @pointerup.prevent="stopHold()"
+                  @pointerleave="stopHold()"
+                >▶</button>
               </div>
-              <button class="dir down" @click="drive(-teleop.linear, 0)">▼</button>
+              <button
+                class="dir down"
+                @pointerdown.prevent="startHold(-teleop.linear, 0)"
+                @pointerup.prevent="stopHold()"
+                @pointerleave="stopHold()"
+              >▼</button>
             </div>
           </div>
         </section>
@@ -227,6 +277,28 @@ const connClass = computed(() =>
 }
 .badge.ok { background: #14351f; color: #34d399; }
 .badge.warn { background: #3a331b; color: #fbbf24; }
+
+/* ---- 2D/3D view toggle ---- */
+.view-toggle {
+  display: inline-flex;
+  border: 1px solid #2c313a;
+  border-radius: 8px;
+  overflow: hidden;
+  margin-left: auto;
+}
+.view-toggle button {
+  background: #1d2025;
+  color: #9aa3b2;
+  border: none;
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.view-toggle button.active {
+  background: #2b6cb0;
+  color: #fff;
+}
 
 /* ---- metrics ---- */
 .metrics {

@@ -1,18 +1,12 @@
-<?xml version="1.0"?>
+﻿<?xml version="1.0"?>
 <!--
-  Maturo 差速小车仿真模型（Gazebo 11 classic + ROS 2 Humble）。
-
-  参数对齐实车（见仓库 README）：
-    - robot_radius 0.18 m（Nav2 costmap 用同一值）
-    - 雷达安装高度 laser_z = 0.12 m，frame_id = laser_frame（与实车 /scan 一致）
-    - 雷达量程 0.12 ~ 4.0 m，约 330 点/帧（实车单线雷达）
-    - /cmd_vel 用 RELIABLE QoS（depth 10），BEST_EFFORT 会被固件丢弃——仿真插件同样配成可靠
-
-  插件：
-    - libgazebo_ros_diff_drive.so  订阅 /cmd_vel，发布 /odom + odom->base_link TF
-    - libgazebo_ros_ray_sensor.so  发布 /scan（frame_id=laser_frame）
-  仿真模式下 TF 由插件发布，不需要实车链路的 tf_bridge。
--->
+  Maturo 宸€熷皬杞︿豢鐪熸ā鍨嬶紙Gazebo 11 classic + ROS 2 Humble锛夈€?
+  鍙傛暟瀵归綈瀹炶溅锛堣浠撳簱 README锛夛細
+    - robot_radius 0.18 m锛圢av2 costmap 鐢ㄥ悓涓€鍊硷級
+    - 闆疯揪瀹夎楂樺害 laser_z = 0.12 m锛宖rame_id = laser_frame锛堜笌瀹炶溅 /scan 涓€鑷达級
+    - 闆疯揪閲忕▼ 0.12 ~ 4.0 m锛岀害 330 鐐?甯э紙瀹炶溅鍗曠嚎闆疯揪锛?    - /cmd_vel 鐢?RELIABLE QoS锛坉epth 10锛夛紝BEST_EFFORT 浼氳鍥轰欢涓㈠純鈥斺€斾豢鐪熸彃浠跺悓鏍烽厤鎴愬彲闈?
+  鎻掍欢锛?    - libgazebo_ros_diff_drive.so  璁㈤槄 /cmd_vel锛屽彂甯?/odom + odom->base_link TF
+    - libgazebo_ros_ray_sensor.so  鍙戝竷 /scan锛坒rame_id=laser_frame锛?  浠跨湡妯″紡涓?TF 鐢辨彃浠跺彂甯冿紝涓嶉渶瑕佸疄杞﹂摼璺殑 tf_bridge銆?-->
 <robot name="maturo_sim">
 
   <!-- ===================== links ===================== -->
@@ -44,7 +38,7 @@
     </inertial>
   </link>
 
-  <!-- 左右驱动轮 -->
+  <!-- 宸﹀彸椹卞姩杞?-->
   <link name="wheel_left">
     <visual>
       <geometry>
@@ -87,7 +81,7 @@
     </inertial>
   </link>
 
-  <!-- 前后支撑轮（万向球，无驱动） -->
+  <!-- 鍓嶅悗鏀拺杞紙涓囧悜鐞冿紝鏃犻┍鍔級 -->
   <link name="caster_front">
     <collision>
       <geometry><sphere radius="0.02"/></geometry>
@@ -112,7 +106,7 @@
     </inertial>
   </link>
 
-  <!-- 雷达：高度对齐实车 laser_z = 0.12 m -->
+  <!-- 闆疯揪锛氶珮搴﹀榻愬疄杞?laser_z = 0.12 m -->
   <link name="laser_frame">
     <!-- housing kept small and BELOW the ray plane so rays never hit it -->
     <visual>
@@ -156,16 +150,16 @@
   <joint name="caster_front_joint" type="fixed">
     <parent link="base_link"/>
     <child link="caster_front"/>
-    <origin xyz="0.10 0 -0.05" rpy="0 0 0"/>
+    <origin xyz="0.10 0 -0.03" rpy="0 0 0"/>
   </joint>
 
   <joint name="caster_rear_joint" type="fixed">
     <parent link="base_link"/>
     <child link="caster_rear"/>
-    <origin xyz="-0.10 0 -0.05" rpy="0 0 0"/>
+    <origin xyz="-0.10 0 -0.03" rpy="0 0 0"/>
   </joint>
 
-  <!-- base_link 在 base_footprint 上方 0.07，雷达再抬高到 0.12 -->
+  <!-- base_link 鍦?base_footprint 涓婃柟 0.07锛岄浄杈惧啀鎶珮鍒?0.12 -->
   <joint name="laser_joint" type="fixed">
     <parent link="base_link"/>
     <child link="laser_frame"/>
@@ -183,7 +177,7 @@
       <ray>
         <scan>
           <horizontal>
-            <!-- 330 点/帧，对齐实车单线雷达 -->
+            <!-- 330 鐐?甯э紝瀵归綈瀹炶溅鍗曠嚎闆疯揪 -->
             <samples>330</samples>
             <resolution>1</resolution>
             <min_angle>-3.14159</min_angle>
@@ -203,7 +197,7 @@
       </ray>
       <plugin name="maturo_lidar_plugin" filename="libgazebo_ros_ray_sensor.so">
         <ros>
-          <!-- 官方迁移文档写法: ~/out:=/scan，把插件默认输出重映射到全局 /scan -->
+          <!-- 瀹樻柟杩佺Щ鏂囨。鍐欐硶: ~/out:=/scan锛屾妸鎻掍欢榛樿杈撳嚭閲嶆槧灏勫埌鍏ㄥ眬 /scan -->
           <namespace></namespace>
           <remapping>~/out:=/scan</remapping>
         </ros>

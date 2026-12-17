@@ -149,6 +149,7 @@ def build_sdf(walls, wall_height):
         '    <include><uri>model://sun</uri></include>\n',
         '    <physics name="default_physics" type="ode">\n',
         '      <max_step_size>0.01</max_step_size>\n',
+        '      <real_time_update_rate>100</real_time_update_rate>\n',
         '      <real_time_factor>1.0</real_time_factor>\n',
         '    </physics>\n',
     ]
