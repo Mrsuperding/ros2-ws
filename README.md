@@ -162,6 +162,10 @@ ros2-ws/
         └── tools/
             ├── fix_dds_transport.sh   # 修 WSL UDP 大包丢失（需 root）
             └── run_map.sh             # 日常建图入口，自带预检
+web/                                  # 前端可视化台（Web 版 RViz / Gazebo，详见 web/README.md）
+├── src/                              # Vue 3 + Three.js：2D/3D 视口、Displays、话题浏览器、导航与遥控
+├── tunnel.py                         # rosbridge SSH 隧道（密码通过环境变量 ROSBRIDGE_PASSWORD 提供）
+└── tools/                            # 无头浏览器冒烟测试与截图分析
 ```
 
 ## 五、依赖与环境准备
@@ -380,3 +384,14 @@ map ──(slam_toolbox 建图 / AMCL 定位 发布)──> odom ──(tf_bridg
 
 - SLAM 建图包：[`src/maturo_slam/README.md`](src/maturo_slam/README.md)
 - 建图 + 导航工具链：[`src/maturo_map/README.md`](src/maturo_map/README.md)
+
+## 十四、前端可视化台（Web 版 RViz / Gazebo）
+
+`web/` 是一个浏览器端的可视化与控制台，通过 rosbridge（WebSocket）对接 ROS 2：2D 视图提供 RViz 风格的地图 / 代价地图 / 激光 / 路径 / 粒子 / TF 显示，3D 视图提供 Gazebo 风格的世界与 URDF 机器人模型，并支持点击设初始位姿 / 导航目标、键盘与按钮遥控、话题浏览与消息检视。没有 ROS 时可用内置的离线演示体验全部功能。
+
+```bash
+cd web && npm install && npm run dev      # 默认离线演示；在页面"连接设置"中切换到 rosbridge
+ros2 launch rosbridge_server rosbridge_websocket_launch.xml   # ROS 端
+```
+
+详细说明见 [`web/README.md`](web/README.md)。
