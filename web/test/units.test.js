@@ -20,7 +20,35 @@ import { suggestKind, createDisplay, defaultDisplays, topicsFor, KINDS } from '.
 import { decodePointCloud2 } from '../src/viz/pointcloud.js'
 import { decomposeRects, bridgeGaps } from '../src/viz/gridproc.js'
 import { LocalOccupancyGrid } from '../src/viz/localmap.js'
+import { gridToSimRequest, sanitizePose } from '../src/viz/simgrid.js'
 import { DEFAULT_SHOW3D, showIn3D } from '../src/viz/registry.js'
+
+test('仿真建模请求：裁剪到已观测区域、origin 换算、int8 base64 编码', () => {
+  // 4 x 3 栅格（行 0 为 y 最大处），origin (-1, -1)，分辨率 0.5：
+  //   行 0: 未知 未知 未知 未知
+  //   行 1: 未知 占据 空闲 未知
+  //   行 2: 空闲 空闲 空闲 未知
+  const data = Int8Array.from([-1, -1, -1, -1, -1, 100, 0, -1, 0, 0, 0, -1])
+  const msg = { info: { width: 4, height: 3, resolution: 0.5, origin: { position: { x: -1, y: -1 } } }, data }
+  const req = gridToSimRequest(msg, { margin: 0 })
+  assert.deepEqual([req.width, req.height], [3, 2], '裁剪后 3 列 x 2 行')
+  // 裁剪区域：列 0..2，行 1..2 -> origin x = -1 + 0*0.5 = -1，y = -1 + (3 - 1 - 2)*0.5 = -1
+  assert.deepEqual(req.origin, [-1, -1])
+  const raw = Buffer.from(req.data_b64, 'base64')
+  const decoded = new Int8Array(raw.buffer, raw.byteOffset, raw.length) // ROS 侧按 int8 解码
+  assert.deepEqual([...decoded], [-1, 100, 0, 0, 0, 0], 'int8 语义保持：-1 未知 / 100 占据 / 0 空闲')
+  // 带边距：0.5 m = 1 格，裁剪扩展到整张图
+  const req2 = gridToSimRequest(msg, { margin: 0.5 })
+  assert.deepEqual([req2.width, req2.height], [4, 3])
+  assert.deepEqual(req2.origin, [-1, -1])
+  // 全未知 -> null；长度不符 -> null
+  assert.equal(gridToSimRequest({ info: msg.info, data: new Int8Array(12).fill(-1) }), null)
+  assert.equal(gridToSimRequest({ info: msg.info, data: [1, 2, 3] }), null)
+  // base64 字符串输入也能解析（rosbridge 可能这样发 int8[]）
+  const b64 = Buffer.from(data.buffer).toString('base64')
+  assert.equal(gridToSimRequest({ info: msg.info, data: b64 }, { margin: 0 }).width, 3)
+  assert.deepEqual(sanitizePose({ x: '1.5', y: NaN, yaw: 'abc' }), { x: 1.5, y: 0, yaw: 0 })
+})
 
 test('实时占据栅格：激光沿射线标记空闲、命中处标记障碍，未观测保持未知', () => {
   const g = new LocalOccupancyGrid({ size: 200 }) // 10 m x 10 m，原点居中

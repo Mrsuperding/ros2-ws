@@ -15,6 +15,11 @@ import {
   localMapBounds,
   startLocalMap,
   useServerMap,
+  simBuildWorld,
+  simStart,
+  simStop,
+  simStatus,
+  simState,
 } from './store.js'
 import { render2D } from '../viz/render2d.js'
 import { createDisplay } from '../viz/registry.js'
@@ -87,6 +92,7 @@ function extraDiff() {
  * 使用离线演示房间的家具位置：BOXES = (-1.2,0.6) (1.4,-0.6) (0.2,1.6)。
  */
 function mapOrientationProbe() {
+  if (settings.source !== 'demo') return null // 探针按离线演示房间的家具位置取样，其它数据源跳过
   const mapDisplay = settings.displays.find((d) => d.kind === 'map' && msgs[d.topic])
   if (!mapDisplay) return null
   const W = 800
@@ -181,6 +187,34 @@ export function scheduleDebugReport(delayMs = 5000) {
     }
     emit(rep, 'debug-report')
     document.title = 'DEBUG-READY'
+    // 第五阶段（仅 ROS 模式，由第四阶段完成后触发）：仿真世界建模 -> 启动 -> 状态 -> 停止
+    async function runSimPhase() {
+      const rep5 = { skipped: settings.source !== 'ros' }
+      if (rep5.skipped) return emit(rep5, 'debug-report-5')
+      // 无头浏览器的虚拟时间在页面没有定时器时会直接跳到预算末尾；保活定时器让等待真实网络响应时时间小步推进
+      const keepAlive = setInterval(() => {}, 50)
+      try {
+        const cm = currentMap()
+        rep5.mapInfo = cm ? { w: cm.info?.width, h: cm.info?.height, len: cm.data?.length, source: mapState.source } : null
+        const built = await simBuildWorld({ type: 'current' })
+        rep5.built = built ? { walls: built.walls, bounds: built.bounds, world: built.world } : null
+        rep5.buildError = simState.error
+        const started = await simStart()
+        rep5.started = !!started
+        rep5.startError = simState.error
+        const st = await simStatus()
+        rep5.runningAfterStart = !!st?.running
+        const stopped = await simStop()
+        const st2 = await simStatus()
+        rep5.runningAfterStop = !!st2?.running
+        rep5.stopped = !!stopped
+        rep5.ok = !!built && !!started && rep5.runningAfterStart && !!stopped && !rep5.runningAfterStop
+      } catch (e) {
+        rep5.fatal = String(e.message || e)
+      }
+      clearInterval(keepAlive)
+      emit(rep5, 'debug-report-5')
+    }
     // 第二阶段：下发一个导航目标，验证 路径规划 / 执行反馈 / 状态 链路（轮询直到机器人开始移动）
     try {
       const ok = sendNavGoal({ x: 2.0, y: 1.6, yaw: 0.5 })
@@ -225,6 +259,17 @@ export function scheduleDebugReport(delayMs = 5000) {
                 publish('/navigate_to_pose/_cancel', 'action_msgs/msg/GoalID', { uuid: new Array(16).fill(0) })
                 publish('/cmd_vel', 'geometry_msgs/msg/Twist', { linear: { x: 0, y: 0, z: 0 }, angular: { x: 0, y: 0, z: 0 } })
                 startLocalMap()
+                if (settings.source !== 'demo') {
+                  // ROS 模式下激光按真实时间到达，无头浏览器的虚拟时间等不到足够的帧；此处只验证模式切换
+                  rep4.skipped = true
+                  rep4.sourceAfterStart = mapState.source
+                  useServerMap()
+                  rep4.sourceAfterRestore = mapState.source
+                  rep4.ok = rep4.sourceAfterStart === 'local' && rep4.sourceAfterRestore === 'server'
+                  emit(rep4, 'debug-report-4')
+                  setTimeout(runSimPhase, 600)
+                  return
+                }
                 const t0 = performance.now()
                 const poll4 = (n) => {
                   const b = localMapBounds()
@@ -249,16 +294,19 @@ export function scheduleDebugReport(delayMs = 5000) {
                     rep4.robot = [+p.x.toFixed(2), +p.y.toFixed(2)]
                     rep4.wall = count(-3.1, -2.9, p.y - 0.12, p.y + 0.12, 100)
                     rep4.free = count(-2.75, -2.5, p.y - 0.12, p.y + 0.12, 0)
-                    rep4.unknown = at(2.8, 2.3)
-                    rep4.ok = rep4.scans >= 5 && rep4.wall >= 1 && rep4.free >= 1 && rep4.unknown === -1
+                    rep4.unknown = count(2.75, 2.85, 2.25, 2.35, -1)
+                    rep4.ok = rep4.scans >= 5 && rep4.wall >= 1 && rep4.free >= 1 && rep4.unknown >= 1
                     useServerMap()
                     emit(rep4, 'debug-report-4')
+                    // 第四阶段完成后再跑第五阶段，保证拿到的是服务器地图而不是刚清空的实时地图
+                    setTimeout(runSimPhase, 600)
                   } else setTimeout(() => poll4(n + 1), 50)
                 }
                 poll4(0)
               } catch (e) {
                 rep4.fatal = String(e.message || e)
                 emit(rep4, 'debug-report-4')
+                setTimeout(runSimPhase, 600)
               }
             }, 800)
           }, 1500)

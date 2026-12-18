@@ -6,6 +6,7 @@ import { FrameTree } from '../viz/frames.js'
 import { stampToSec } from '../viz/geom.js'
 import { defaultDisplays, topicsFor, KINDS, DEFAULT_SHOW3D } from '../viz/registry.js'
 import { LocalOccupancyGrid } from '../viz/localmap.js'
+import { gridToSimRequest, sanitizePose } from '../viz/simgrid.js'
 import urdfText from '../assets/maturo_sim.urdf?raw'
 
 const LS_KEY = 'maturo.viz.settings.v1'
@@ -23,6 +24,8 @@ function loadSettings() {
     navGoalTopic: '/goal_pose',
     initialPoseTopic: '/initialpose',
     navAction: '/navigate_to_pose',
+    // 仿真世界建模 / 启动参数（对应 ROS 侧 maturo_map/sim_manager.py）
+    sim: { wallHeight: 1, minWall: 0.15, paramsFile: '~/maps/nav2_params.yaml', name: 'web_sim', gui: false, start: { x: -2, y: -1.5, yaw: 0 } },
     displays: null,
     displaysV: 3, // 显示列表版本：默认显示策略变化时递增，用于迁移旧设置
   }
@@ -34,6 +37,7 @@ function loadSettings() {
         ...saved,
         urls: { ...defaults.urls, ...(saved.urls || {}) },
         teleop: { ...defaults.teleop, ...(saved.teleop || {}) },
+        sim: { ...defaults.sim, ...(saved.sim || {}), start: { ...defaults.sim.start, ...(saved.sim?.start || {}) } },
       }
       // 早期版本把角速度默认设成 0.4 rad/s（超出 README 建图的 0.3 上限），纠正回来
       if (saved.teleop?.angular === 0.4 && saved.teleop?.linear === 0.15) out.teleop = { ...defaults.teleop }
@@ -115,6 +119,15 @@ export const state = reactive({
     hasGoal: false,
   },
   msgVersion: 0,
+})
+
+// 仿真世界管理（rosbridge 调用 ROS 侧 /sim_manager/* 服务）
+export const simState = reactive({
+  busy: false,
+  error: '',
+  lastBuild: null, // 最近一次生成世界的结果
+  status: null, // /sim_manager/status 的最新结果
+  log: [], // 最近的服务调用记录
 })
 
 export const msgs = shallowReactive({}) // topic -> 最新消息（不做深层代理，避免大数组开销）
@@ -520,4 +533,138 @@ export function publishInitialPose(pose) {
 
 export function resetDisplays() {
   settings.displays = defaultDisplays()
+}
+
+// ---------- 仿真世界管理（ROS 侧需运行 ros2 run maturo_map sim_manager） ----------
+
+const SIM_MANAGER_HINT = '需要先在 ROS 主机运行：ros2 run maturo_map sim_manager'
+
+function simLog(text, ok = true) {
+  simState.log.unshift({ t: new Date().toLocaleTimeString(), text, ok })
+  if (simState.log.length > 30) simState.log.length = 30
+}
+
+/** 调用 sim_manager 服务并解析 JSON 响应（SetParameters 用 reason 承载，Trigger 用 message 承载） */
+async function simCall(service, type, args = {}) {
+  const values = await callService(service, type, args, 30000)
+  let payload
+  let ok
+  if (values?.results?.length) {
+    ok = !!values.results[0].successful
+    payload = safeJson(values.results[0].reason)
+  } else {
+    payload = safeJson(values?.message)
+    ok = !!values?.success && payload?.ok !== false
+  }
+  return { ok, payload }
+}
+
+function safeJson(text) {
+  if (typeof text !== 'string') return {}
+  try {
+    return JSON.parse(text)
+  } catch {
+    return { raw: text }
+  }
+}
+
+async function withSim(fn) {
+  if (settings.source !== 'ros') {
+    simState.error = '仿真世界管理需要在 ROS 模式下使用（离线演示没有 ROS 主机）。'
+    return null
+  }
+  simState.busy = true
+  simState.error = ''
+  try {
+    return await fn()
+  } catch (e) {
+    const msg = String(e.message || e)
+    simState.error = /timeout|超时/i.test(msg) ? `服务无响应。${SIM_MANAGER_HINT}` : msg
+    simLog(`${simState.error}`, false)
+    return null
+  } finally {
+    simState.busy = false
+  }
+}
+
+/**
+ * 用一张地图生成仿真世界（地图文件 + Gazebo 世界）。
+ * @param source {type:'current'} | {type:'file', pgm} | {type:'topic', topic}
+ */
+export function simBuildWorld(source) {
+  return withSim(async () => {
+    let map
+    if (source.type === 'current') {
+      const grid = gridToSimRequest(currentMap())
+      if (!grid) {
+        simState.error = '当前没有可用于建模的地图（没有已观测的格子）。'
+        return null
+      }
+      map = { grid }
+    } else if (source.type === 'file') map = { pgm: source.pgm }
+    else map = { topic: source.topic || '/map' }
+    const request = { map, name: settings.sim.name, wall_height: Number(settings.sim.wallHeight), min_wall: Number(settings.sim.minWall) }
+    const { ok, payload } = await simCall('/sim_manager/build_world', 'rcl_interfaces/srv/SetParameters', {
+      parameters: [{ name: 'request', value: { type: 4, string_value: JSON.stringify(request) } }],
+    })
+    if (!ok) {
+      simState.error = payload.error || '生成世界失败'
+      simLog(`生成世界失败：${simState.error}`, false)
+      return null
+    }
+    simState.lastBuild = payload
+    simLog(`已生成世界：${payload.walls} 段墙，${payload.world}`)
+    return payload
+  })
+}
+
+/** 启动仿真（ros2 launch maturo_map sim.launch.py ...），省略的文件使用最近一次生成的结果 */
+export function simStart(overrides = {}) {
+  return withSim(async () => {
+    const pose = sanitizePose(overrides.start || settings.sim.start)
+    const request = {
+      world: overrides.world || simState.lastBuild?.world || simState.status?.last_build?.world || '',
+      map_yaml: overrides.map_yaml || simState.lastBuild?.map_yaml || simState.status?.last_build?.map_yaml || '',
+      params_file: overrides.paramsFile || settings.sim.paramsFile,
+      x: pose.x,
+      y: pose.y,
+      yaw: pose.yaw,
+      gui: !!(overrides.gui ?? settings.sim.gui),
+    }
+    const { ok, payload } = await simCall('/sim_manager/start', 'rcl_interfaces/srv/SetParameters', {
+      parameters: [{ name: 'request', value: { type: 4, string_value: JSON.stringify(request) } }],
+    })
+    if (!ok) {
+      simState.error = payload.error || '启动失败'
+      simLog(`启动仿真失败：${simState.error}`, false)
+      return null
+    }
+    simLog(`仿真已启动（pid ${payload.pid}），起点 (${pose.x}, ${pose.y})`)
+    await simStatus()
+    return payload
+  })
+}
+
+export function simStop() {
+  return withSim(async () => {
+    const { ok, payload } = await simCall('/sim_manager/stop', 'std_msgs/srv/Trigger')
+    if (!ok) {
+      simState.error = payload.error || '停止失败'
+      return null
+    }
+    simLog('仿真已停止')
+    await simStatus()
+    return payload
+  })
+}
+
+export async function simStatus() {
+  if (settings.source !== 'ros' || state.status !== 'connected') return null
+  try {
+    const { payload } = await simCall('/sim_manager/status', 'std_msgs/srv/Trigger')
+    simState.status = payload
+    return payload
+  } catch {
+    return null // 状态查询失败不打扰用户（sim_manager 可能未运行）
+  }
 }
