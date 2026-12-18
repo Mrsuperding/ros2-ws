@@ -23,6 +23,7 @@ setup(
     entry_points={
         'console_scripts': [
             'tf_bridge = maturo_map.tf_bridge:main',
+            'scan_filter = maturo_map.scan_filter:main',
             'live_map = maturo_map.live_map:main',
             'save_map = maturo_map.save_map:main',
             'map_quality = maturo_map.map_quality:main',

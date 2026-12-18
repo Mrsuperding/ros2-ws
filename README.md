@@ -611,10 +611,13 @@ map ──(slam_toolbox 建图 / AMCL 定位 发布)──> odom ──(tf_bridg
 | `/map` | `nav_msgs/OccupancyGrid` | 上位机 | — | 占据栅格地图 |
 | `/scan_clean` | `sensor_msgs/LaserScan` | 上位机 | — | 清洗后的扫描（滤除 0 值/非有限/超近距点） |
 
+> `/scan_clean` 由 `scan_filter` 节点产出（`/scan` → 置 `inf` → `/scan_clean`）；slam_toolbox、AMCL、代价地图统一订阅它，缺这个节点 SLAM 不会出图。
+
 ### 9.2 节点
 
 | 阶段 | 节点 | 可执行 / 包 |
 |---|---|---|
+| 建图 | `scan_filter` | `maturo_map.scan_filter`（`/scan` → `/scan_clean`，坏点置 `inf`；`map.launch.py` / `selftest.launch.py` 默认启动，可 `scan_filter:=false` 关闭） |
 | 建图 | `tf_bridge` | `maturo_map.tf_bridge` |
 | 建图 | `slam_toolbox` | `async_slam_toolbox_node`（slam_toolbox） |
 | 建图 | `live_map` | `maturo_map.live_map` |
