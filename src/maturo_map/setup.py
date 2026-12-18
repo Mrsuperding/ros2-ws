@@ -27,6 +27,8 @@ setup(
             'save_map = maturo_map.save_map:main',
             'map_quality = maturo_map.map_quality:main',
             'map_to_world = maturo_map.map_to_world:main',
+            'sim_build = maturo_map.sim_build:main',
+            'sim_manager = maturo_map.sim_manager:main',
             'sim_world = maturo_map.sim_world:main',
             'explore = maturo_map.explore:main',
         ],

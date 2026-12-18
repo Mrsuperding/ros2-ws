@@ -20,7 +20,9 @@ maturo_map/
 │   ├── save_map.py        /map -> 标准 pgm+yaml（不依赖 slam_toolbox 服务）
 │   ├── map_quality.py     地图体检：覆盖率、拖影、墙厚、发散
 │   ├── explore.py         前沿自主探索，让车自己扫完
-│   └── sim_world.py       6x5m 模拟房间，离线自检用
+│   ├── sim_world.py       6x5m 模拟房间，离线自检用
+│   ├── sim_build.py       占据栅格 -> 地图文件 + Gazebo 世界（仿真世界建模）
+│   └── sim_manager.py     仿真世界管理服务：build_world / start / stop / status（供网页调用）
 ├── config/slam.yaml       slam_toolbox 参数
 ├── config/fastdds_eth0.xml 绕开回环的 DDS 配置（备用方案）
 ├── launch/map.launch.py   实车建图
@@ -153,3 +155,27 @@ ros2 run maturo_map map_quality ~/maps/room.pgm
 | 有 `/scan` 但地图不动 | TF 没通 | `ros2 run tf2_ros tf2_echo odom base_link` |
 | 地图有但整体歪、墙成双层 | 雷达高度参数错 | 实测安装高度，改 `laser_z` |
 | `map_quality` 报 bbox 过大 | odom 打滑 | 降速；检查轮径/轮距标定 |
+
+## 八、仿真世界建模与启动（供前端调用）
+
+网页可视化台（`web/`）的"仿真世界"面板通过 rosbridge 调用本包的 `sim_manager` 节点，在浏览器里完成"地图 → Gazebo 世界 → 启动仿真"：
+
+```bash
+# ROS 主机上运行（需先启动 rosbridge）
+ros2 run maturo_map sim_manager            # maps_dir:=~/maps params_file:=~/maps/nav2_params.yaml
+```
+
+| 服务 | 类型 | 请求 / 响应 |
+|---|---|---|
+| `/sim_manager/build_world` | `rcl_interfaces/srv/SetParameters` | `parameters[0].value.string_value` 为 JSON：`{"map": {"grid": {...}} 或 {"pgm": "..."} 或 {"topic": "/map"}, "name": "web_sim", "wall_height": 1.0, "min_wall": 0.15}`；响应 `results[0].reason` 为 JSON（世界文件、地图文件、墙段数、范围） |
+| `/sim_manager/start` | `rcl_interfaces/srv/SetParameters` | `{"world", "map_yaml", "params_file", "x", "y", "yaw", "gui"}`，省略文件时用最近一次生成的结果；等价于 `ros2 launch maturo_map sim.launch.py ...` |
+| `/sim_manager/stop` | `std_msgs/srv/Trigger` | 结束整组仿真进程 |
+| `/sim_manager/status` | `std_msgs/srv/Trigger` | 运行状态、pid、日志路径、最近一次建模结果 |
+
+`grid` 是前端上传的占据栅格（`width`、`height`、`resolution`、`origin`、`data_b64` 为 int8 的 base64，-1 未知 / 100 占据），这样实车扫出的地图或网页里实时构建的地图都能直接变成仿真世界。建模逻辑在 `maturo_map/sim_build.py`，可单独运行：
+
+```bash
+python3 -m maturo_map.sim_build ~/maps/room.pgm -o ~/maps/web_sim --wall-height 1.0
+```
+
+输出三份文件：`web_sim.pgm` + `web_sim.yaml`（map_server / AMCL / Nav2 用）和 `web_sim.world`（Gazebo SDF，墙体由地图占据像素矩形分解而来，与 `map_to_world` 一致）。
