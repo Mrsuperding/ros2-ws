@@ -13,6 +13,7 @@
 | 交互工具 | 点击设初始位姿（`/initialpose`）、点击拖拽设导航目标（`/goal_pose` 或 `NavigateToPose` 动作）、取消导航、Nav2 动作状态与反馈（剩余距离/预计时间/恢复次数）、按钮与键盘（WASD/方向键，空格急停）遥控 |
 | 通用可视化 | 话题浏览器（rosapi 拉取全部话题与类型，一键"显示"或"检视"）、按消息类型自动选择显示方式、Displays 面板（开关/改话题/调属性/排序/增删）、消息检视器（截断 JSON）、连接设置 |
 | 连接管理 | 离线演示 / rosbridge；仿真世界与物理世界各保存一个地址；自动重连；连接状态与错误提示 |
+| 仿真世界管理 | 配置仿真 rosbridge 链接；用当前地图（含前端实时构建的地图）或 ROS 主机上的地图文件生成 Gazebo 世界；在地图上点选小车起点；启动 / 停止仿真，查看运行状态与日志（需 ROS 侧运行 `sim_manager`） |
 
 ## 快速开始
 
@@ -72,6 +73,22 @@ ros2 launch rosbridge_server rosbridge_websocket_launch.xml
 - 默认是干净的 Gazebo 风格世界：地图贴图与挤出墙体、地面网格、机器人、路径与目标箭头。激光点、粒子云、代价地图、TF、点云等 RViz 叠加层默认**不**进入 3D；点击工具栏"RViz 叠加层"可一键打开，或在 Displays 面板用每项的"3D"复选框单独控制。
 - 首次收到地图时自动把视角对准地图中心（手动移动过相机后不再自动调整）。
 - Displays 中 Map 的属性可开关"3D 挤出墙体"与墙体高度；挤出前会自动补墙线缺口、去孤立噪点，真实 SLAM 地图的墙体也是整齐的。
+
+### 仿真世界面板（右侧"仿真"标签页）
+
+前端本身不运行 Gazebo，它通过 rosbridge 调用 ROS 主机上的 `sim_manager` 节点完成建模与启停。使用前在 ROS 主机运行：
+
+```bash
+ros2 run maturo_map sim_manager            # 参数：maps_dir:=~/maps params_file:=~/maps/nav2_params.yaml
+```
+
+面板分三步：
+
+1. **仿真世界链接**：填写仿真 / 实车两个 rosbridge 地址，点击"连接仿真世界"即以仿真地址连接。
+2. **仿真世界建模**：选择地图来源——"当前显示的地图"（`/map` 或"从头建图"实时构建的地图，前端会裁剪到已观测区域并压缩后上传）、"ROS 主机上的地图文件"（pgm 路径）或"从话题读取"；设置墙高、最小墙段和输出名，点击"生成仿真世界"。ROS 侧会写出三份文件（默认在 `~/maps/web_sim.*`）：`.pgm` + `.yaml`（供 map_server / AMCL / Nav2 使用）和 `.world`（Gazebo SDF，墙体由地图占据像素矩形分解而来）。
+3. **起点与启动**：输入或"在地图上点选起点"（点击定位、拖拽定向），指定 Nav2 参数文件，点击"启动仿真"（等价于 `ros2 launch maturo_map sim.launch.py map:=... world:=... x:=... y:=... yaw:=...`）；"停止仿真"会结束整组进程。面板每 3 秒刷新一次运行状态，底部有调用记录。
+
+注意：面板里的文件路径都是 **ROS 主机上的路径**；服务无响应时说明 `sim_manager` 未运行。
 
 ### Displays 面板（左侧）
 
@@ -160,7 +177,7 @@ web/
     │   └── three/
     │       ├── robot3d.js     # URDF -> Three.js 机器人模型（关节可动）
     │       └── displays3d.js  # 3D 显示对象
-    ├── components/            # Viewport2D / Viewport3D / DisplaysPanel / TopicBrowser / MessageInspector / NavPanel / MetricsPanel / TeleopPanel / ConnectionDialog
+    ├── components/            # Viewport2D / Viewport3D / DisplaysPanel / TopicBrowser / MessageInspector / NavPanel / SimPanel / MetricsPanel / TeleopPanel / ConnectionDialog
     └── assets/maturo_sim.urdf # 内置 URDF（来自 src/maturo_map/urdf，连接后优先读取 /robot_description）
 ```
 

@@ -1,6 +1,6 @@
 <script setup>
 // RViz 风格 2D 俯视视口：平移缩放、适配地图、跟随机器人、设位姿工具（点击定位、拖拽定向）。
-import { ref, reactive, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { render2D, effectiveFixed, poseOf } from '../viz/render2d.js'
 import {
   settings,
@@ -150,8 +150,14 @@ function loop() {
   lastVersion = state.msgVersion
   lastTf = tfVersion.value
   const eff = render2D(ctx, view, W, H, props.displays, props.fixedFrame, caches, { preview: preview.active ? preview : null })
-  drawHud(eff)
+  drawHud(eff, startOverlays.value || {})
 }
+
+/** 仿真起点标记：起点工具激活时或刚设置过起点时显示 */
+const startOverlays = computed(() => {
+  if (props.tool === 'start') return { startPose: settings.sim.start }
+  return null
+})
 
 function niceLength(px) {
   // 比例尺：选一个约 80~160px 的"整数"长度
@@ -161,7 +167,7 @@ function niceLength(px) {
   return 10 * pow
 }
 
-function drawHud(eff) {
+function drawHud(eff, overlays = {}) {
   if (!ctx) return
   ctx.save()
   ctx.font = '11px ui-monospace, Consolas, monospace'
@@ -204,12 +210,34 @@ function drawHud(eff) {
   }
   // 工具提示
   if (props.tool !== 'pan') {
-    const text = props.tool === 'goal' ? '点击设置导航目标，拖拽指定朝向（Esc 取消）' : '点击设置初始位姿，拖拽指定朝向（Esc 取消）'
+    const text = {
+      goal: '点击设置导航目标，拖拽指定朝向（Esc 取消）',
+      initial: '点击设置初始位姿，拖拽指定朝向（Esc 取消）',
+      start: '点击设置仿真起点，拖拽指定朝向（Esc 取消）',
+    }[props.tool]
     const tw = ctx.measureText(text).width
     ctx.fillStyle = 'rgba(0,0,0,0.55)'
     ctx.fillRect((W - tw) / 2 - 12, 8, tw + 24, 20)
-    ctx.fillStyle = '#fbbf24'
+    ctx.fillStyle = props.tool === 'start' ? '#ff9800' : '#fbbf24'
     ctx.fillText(text, (W - tw) / 2, 12)
+  }
+  // 仿真起点标记（橙色）
+  if (overlays.startPose) {
+    const { X, Y } = makeXf(view, w, h)
+    const p = overlays.startPose
+    const len = Math.max(16, 0.4 * view.scale)
+    ctx.save()
+    ctx.strokeStyle = '#ff9800'
+    ctx.fillStyle = '#ff9800'
+    ctx.lineWidth = 2
+    ctx.beginPath()
+    ctx.arc(X(p.x), Y(p.y), 5, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.beginPath()
+    ctx.moveTo(X(p.x), Y(p.y))
+    ctx.lineTo(X(p.x) + len * Math.cos(-p.yaw), Y(p.y) + len * Math.sin(-p.yaw))
+    ctx.stroke()
+    ctx.restore()
   }
   ctx.restore()
 }
@@ -269,6 +297,10 @@ function onPointerUp() {
   let ok = false
   if (d.kind === 'goal') ok = sendNavGoal({ x: d.x, y: d.y, yaw: d.yaw })
   else if (d.kind === 'initial') ok = publishInitialPose({ x: d.x, y: d.y, yaw: d.yaw })
+  else if (d.kind === 'start') {
+    settings.sim.start = { x: +d.x.toFixed(3), y: +d.y.toFixed(3), yaw: +d.yaw.toFixed(4) }
+    ok = true
+  }
   emit('pose-published', { kind: d.kind, ok })
 }
 

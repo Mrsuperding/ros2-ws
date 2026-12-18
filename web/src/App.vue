@@ -7,6 +7,7 @@ import MessageInspector from './components/MessageInspector.vue'
 import NavPanel from './components/NavPanel.vue'
 import MetricsPanel from './components/MetricsPanel.vue'
 import TeleopPanel from './components/TeleopPanel.vue'
+import SimPanel from './components/SimPanel.vue'
 import ConnectionDialog from './components/ConnectionDialog.vue'
 import Viewport2D from './components/Viewport2D.vue'
 import Viewport3D from './components/Viewport3D.vue'
@@ -41,6 +42,7 @@ function showToast(msg, kind = 'info') {
 }
 
 function onPosePublished({ kind, ok }) {
+  if (kind === 'start') return showToast(`仿真起点已设置 (${settings.sim.start.x.toFixed(2)}, ${settings.sim.start.y.toFixed(2)})`, 'ok')
   if (!ok) return showToast('未连接，无法发布', 'bad')
   showToast(kind === 'goal' ? '已发布导航目标' : '已发布初始位姿', 'ok')
 }
@@ -122,11 +124,12 @@ onUnmounted(() => {
 
       <aside class="right panel">
         <nav class="tabs">
-          <button v-for="t in [['topics', '话题'], ['nav', '导航'], ['metrics', '指标'], ['teleop', '遥控'], ['inspect', '检视']]" :key="t[0]" :class="{ active: tab === t[0] }" @click="tab = t[0]">{{ t[1] }}</button>
+          <button v-for="t in [['topics', '话题'], ['nav', '导航'], ['sim', '仿真'], ['metrics', '指标'], ['teleop', '遥控'], ['inspect', '检视']]" :key="t[0]" :class="{ active: tab === t[0] }" @click="tab = t[0]">{{ t[1] }}</button>
         </nav>
         <div class="tab-body">
           <TopicBrowser v-show="tab === 'topics'" @inspect="inspect" />
           <NavPanel v-show="tab === 'nav'" v-model:tool="tool" />
+          <SimPanel v-show="tab === 'sim'" v-model:tool="tool" />
           <div v-show="tab === 'metrics'" class="scroll"><MetricsPanel /></div>
           <div v-show="tab === 'teleop'" class="scroll"><TeleopPanel /></div>
           <MessageInspector v-show="tab === 'inspect'" ref="inspector" />

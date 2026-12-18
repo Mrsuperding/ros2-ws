@@ -17,6 +17,7 @@ import hashlib
 import json
 import math
 import struct
+import sys
 import threading
 import time
 from pathlib import Path
@@ -40,6 +41,7 @@ TOPICS = {
     '/cmd_vel': 'geometry_msgs/msg/Twist',
     '/plan': 'nav_msgs/msg/Path',
     '/goal_pose': 'geometry_msgs/msg/PoseStamped',
+    '/sim_manager/status': 'std_msgs/srv/Trigger',
 }
 
 RES = 0.05
@@ -163,6 +165,47 @@ class Sim:
         return {'header': {'stamp': stamp(t), 'frame_id': 'laser_frame'}, 'angle_min': -math.pi, 'angle_max': math.pi,
                 'angle_increment': 2 * math.pi / 360, 'time_increment': 0.0, 'scan_time': 0.1,
                 'range_min': 0.12, 'range_max': 4.0, 'ranges': ranges, 'intensities': []}
+
+
+# ---------- /sim_manager/* 服务的模拟（复用仓库里真实的 sim_build 逻辑） ----------
+
+SIM = {'running': False, 'last_build': {}, 'tmp': None}
+
+
+def sim_manager_service(svc, args):
+    """与 maturo_map/sim_manager.py 相同的 JSON 约定；建模逻辑直接调用 maturo_map.sim_build"""
+    import tempfile
+
+    def result(ok, payload):
+        return {'results': [{'successful': ok, 'reason': json.dumps(payload, ensure_ascii=False)}]}
+
+    if svc.endswith('/status'):
+        return {'success': True, 'message': json.dumps({'ok': True, 'running': SIM['running'], 'last_build': SIM['last_build'], 'pid': 4242 if SIM['running'] else None, 'elapsed_s': 1.5 if SIM['running'] else None})}
+    if svc.endswith('/stop'):
+        SIM['running'] = False
+        return {'success': True, 'message': json.dumps({'ok': True, 'running': False})}
+    if svc.endswith('/build_world'):
+        try:
+            # web/tools -> web -> 仓库根目录；Python 包位于 src/maturo_map/maturo_map，需把 src/maturo_map 加入路径
+            sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'src' / 'maturo_map'))
+            from maturo_map.sim_build import grid_from_json, build_world
+            req = json.loads(args['parameters'][0]['value']['string_value'])
+            occupied, unknown, res, origin, _ = grid_from_json(req['map']['grid'])
+            SIM['tmp'] = SIM['tmp'] or tempfile.mkdtemp(prefix='fake_sim_')
+            out = build_world(occupied, unknown, res, origin, str(Path(SIM['tmp']) / req.get('name', 'web_sim')),
+                              float(req.get('wall_height', 1.0)), float(req.get('min_wall', 0.15)))
+            SIM['last_build'] = out
+            return result(True, out)
+        except Exception as e:  # noqa: BLE001
+            return result(False, {'ok': False, 'error': str(e)})
+    if svc.endswith('/start'):
+        req = json.loads(args['parameters'][0]['value']['string_value'])
+        for p in (req.get('world', ''), req.get('map_yaml', '')):
+            if not p or not Path(p).exists():
+                return result(False, {'ok': False, 'error': '文件不存在：%s' % p})
+        SIM['running'] = True
+        return result(True, {'ok': True, 'pid': 4242, 'x': req.get('x'), 'y': req.get('y'), 'yaw': req.get('yaw')})
+    return {}
 
 
 # ---------- 最小 WebSocket 服务器（RFC 6455，仅文本帧） ----------
@@ -321,6 +364,8 @@ class Client:
                     values = {'value': URDF if m.get('args', {}).get('name') == '/robot_description' else None}
                 elif svc == '/rosapi/has_param':
                     values = {'exists': m.get('args', {}).get('name') == '/robot_description'}
+                elif svc and svc.startswith('/sim_manager/'):
+                    values = sim_manager_service(svc, m.get('args', {}))
                 else:
                     values = {}
                 self.send({'op': 'service_response', 'id': cid, 'values': values})

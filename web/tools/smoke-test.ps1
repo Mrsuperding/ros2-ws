@@ -51,6 +51,9 @@ foreach ($v in @('2d','3d')) {
   $tele = $null
   if ($m3.Success) { $tele = $m3.Groups[1].Value | ConvertFrom-Json; "--- $v 遥控按钮 ---"; "teleop=$($m3.Groups[1].Value)" }
   $m4 = [regex]::Match($dom, '<script id="debug-report-4" type="application/json">(.*?)</script>', 'Singleline')
+  $m5 = [regex]::Match($dom, '<script id="debug-report-5" type="application/json">(.*?)</script>', 'Singleline')
+  $sim = $null
+  if ($m5.Success) { $sim = $m5.Groups[1].Value | ConvertFrom-Json; if (-not $sim.skipped) { "--- $v 仿真世界管理 ---"; "sim=$($m5.Groups[1].Value)" } }
   $live = $null
   if ($m4.Success) { $live = $m4.Groups[1].Value | ConvertFrom-Json; "--- $v 从头建图 ---"; "localmap=$($m4.Groups[1].Value)" }
   # 简单判定
@@ -59,6 +62,7 @@ foreach ($v in @('2d','3d')) {
   elseif ($r.lastError) { "[$v] WARN: lastError=$($r.lastError)"; }
   elseif ($r.mapOrientation -and -not $r.mapOrientation.ok) { "[$v] FAIL: 地图方向探针失败（地图可能被镜像）"; $fail++ }
   elseif ($live -and -not $live.ok) { "[$v] FAIL: 从头建图探针失败（墙体未从激光长出）"; $fail++ }
+  elseif ($sim -and -not $sim.skipped -and -not $sim.ok) { "[$v] FAIL: 仿真世界管理链路失败（建模 / 启动 / 停止）"; $fail++ }
   elseif ($tele -and $tele.disabled) { "[$v] FAIL: 遥控按钮被禁用"; $fail++ }
   elseif ($tele -and -not ($tele.moved -gt 0)) { "[$v] FAIL: 遥控未使机器人运动 ($($m3.Groups[1].Value))"; $fail++ }
   else { "[$v] PASS" }

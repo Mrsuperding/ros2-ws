@@ -27,12 +27,13 @@ Maturo  differential-drive 小车的 ROS 2 工作空间（Humble）。覆盖从*
 | 导航 | `maturo_map` | Nav2 规划器 / 控制器 / 行为树 / 平滑器 / 速度平滑，到点导航 |
 | 仿真 | `maturo_map` | `map_to_world` 把实车地图转成 Gazebo 世界，`sim.launch.py` 用同一套地图与参数预演导航 |
 | 前端可视化 | `web/` | 浏览器端 RViz / Gazebo 风格可视化与控制台：2D/3D 视口、导航与遥控、话题浏览、从头建图、离线演示 |
+| 仿真世界管理 | `maturo_map`（`sim_manager`） | 网页端配置仿真链接、用当前地图生成 Gazebo 世界、点选起点并启动 / 停止仿真 |
 
 ## 三、整体流程与数据流（流程图）
 
 整条链路分 **建图 → 存图 → 定位 → 导航** 四个阶段，小车只上传传感数据、接收速度指令，所有 TF 与算法都在上位机完成。
 
-> 下面的流程图使用 mermaid 绘制，GitHub 可直接渲染。如果所用工具不支持 mermaid，可查看已导出的静态图片（`docs/flow/`）：[端到端总图](docs/flow/3.1-end-to-end.svg) · [前端数据流](docs/flow/3.6-web-dataflow.svg) · [遥控](docs/flow/3.7-teleop.svg) · [导航](docs/flow/3.7-navigation.svg) · [从头建图](docs/flow/3.8-live-mapping.svg) · [连接与数据源](docs/flow/3.9-connection.svg) · [消息类型映射](docs/flow/3.10-message-types.svg) · [测试与自检](docs/flow/3.11-testing.svg)（SVG 矢量图，可任意缩放）。
+> 下面的流程图使用 mermaid 绘制，GitHub 可直接渲染。如果所用工具不支持 mermaid，可查看已导出的静态图片（`docs/flow/`）：[端到端总图](docs/flow/3.1-end-to-end.svg) · [前端数据流](docs/flow/3.6-web-dataflow.svg) · [遥控](docs/flow/3.7-teleop.svg) · [导航](docs/flow/3.7-navigation.svg) · [从头建图](docs/flow/3.8-live-mapping.svg) · [连接与数据源](docs/flow/3.9-connection.svg) · [消息类型映射](docs/flow/3.10-message-types.svg) · [测试与自检](docs/flow/3.11-testing.svg) · [仿真世界建模](docs/flow/3.12-sim-modeling.svg)（SVG 矢量图，可任意缩放）。
 
 ### 3.1 端到端总图
 
@@ -399,6 +400,25 @@ flowchart LR
   SMOKE --> REPORT
   REPORT --> P1 & P2 & P3 & P4
   SMOKE -->|-Shot| SHOT
+```
+
+### 3.12 仿真世界建模与启动（网页端）
+
+网页通过 rosbridge 调用 ROS 主机上的 `sim_manager` 节点，把"配置链接 → 地图建模 → 设起点 → 启停仿真"全部搬到前端。
+
+```mermaid
+flowchart TD
+  A["网页 · 仿真世界面板<br/>① 配置仿真 rosbridge 链接"] --> B["以仿真地址连接 rosbridge"]
+  B --> C["② 选择地图来源<br/>当前显示的地图 / 实时构建的地图<br/>ROS 主机上的 pgm / 指定话题"]
+  C --> D["gridToSimRequest<br/>裁剪到已观测区域 · int8 base64"]
+  D -->|"call_service /sim_manager/build_world"| E["sim_manager（ROS 主机）<br/>sim_build.build_world"]
+  E --> F["web_sim.pgm + web_sim.yaml<br/>供 map_server / AMCL / Nav2"]
+  E --> G["web_sim.world<br/>Gazebo SDF 墙体（矩形分解）"]
+  F --> H["③ 地图上点选起点 → 启动仿真"]
+  G --> H
+  H -->|"/sim_manager/start"| I["ros2 launch maturo_map sim.launch.py<br/>gzserver + URDF 小车 + 定位 + Nav2"]
+  I --> J["网页订阅 /map /scan /tf /plan<br/>2D / 3D 视图显示仿真世界"]
+  J --> K["遥控 · 导航目标 · 初始位姿<br/>停止仿真（/sim_manager/stop）"]
 ```
 
 ## 四、仓库目录结构
