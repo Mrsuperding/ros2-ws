@@ -692,4 +692,10 @@ cd web && npm install && npm run dev      # 默认离线演示；在页面"连�
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml   # ROS 端
 ```
 
+实际运行效果（`web/tools/fake_rosbridge.py` 提供仿真数据源，2D 视图 / 3D 世界）：
+
+| 2D 地图视图 | 3D 世界视图 |
+|---|---|
+| ![2D 地图](docs/screenshots/web-ui-2d-map.png) | ![3D 世界](docs/screenshots/web-ui-3d-world.png) |
+
 详细说明见 [`web/README.md`](web/README.md)。
