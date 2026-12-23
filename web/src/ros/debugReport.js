@@ -20,6 +20,7 @@ import {
   simStop,
   simStatus,
   simState,
+  callService,
 } from './store.js'
 import { render2D } from '../viz/render2d.js'
 import { createDisplay } from '../viz/registry.js'
@@ -194,6 +195,14 @@ export function scheduleDebugReport(delayMs = 5000) {
       // 无头浏览器的虚拟时间在页面没有定时器时会直接跳到预算末尾；保活定时器让等待真实网络响应时时间小步推进
       const keepAlive = setInterval(() => {}, 50)
       try {
+        // 服务不存在时必须把 rosbridge 的错误原因显示出来（而不是无信息的兜底文案）
+        try {
+          await callService('/sim_manager/does_not_exist', 'std_msgs/srv/Trigger', {}, 30000, 10)
+          rep5.missingServiceError = 'NO ERROR RAISED'
+        } catch (e) {
+          rep5.missingServiceError = String(e.message || e)
+        }
+        rep5.missingServiceOk = /does not exist|不存在/.test(rep5.missingServiceError || '')
         const cm = currentMap()
         rep5.mapInfo = cm ? { w: cm.info?.width, h: cm.info?.height, len: cm.data?.length, source: mapState.source } : null
         const built = await simBuildWorld({ type: 'current' })
@@ -208,7 +217,7 @@ export function scheduleDebugReport(delayMs = 5000) {
         const st2 = await simStatus()
         rep5.runningAfterStop = !!st2?.running
         rep5.stopped = !!stopped
-        rep5.ok = !!built && !!started && rep5.runningAfterStart && !!stopped && !rep5.runningAfterStop
+        rep5.ok = !!built && !!started && rep5.runningAfterStart && !!stopped && !rep5.runningAfterStop && rep5.missingServiceOk
       } catch (e) {
         rep5.fatal = String(e.message || e)
       }

@@ -140,6 +140,7 @@ const fmtTime = (s) => (s ? `${Math.floor(s / 60)} 分 ${Math.floor(s % 60)} 秒
       </section>
 
       <div v-if="simState.error" class="warn">⚠ {{ simState.error }}</div>
+      <div v-if="state.lastError" class="small warn">rosbridge：{{ state.lastError }}</div>
       <details v-if="simState.log.length" class="adv">
         <summary>调用记录</summary>
         <div v-for="(l, i) in simState.log" :key="i" class="small" :class="l.ok ? 'dim' : 'bad'">{{ l.t }} {{ l.text }}</div>

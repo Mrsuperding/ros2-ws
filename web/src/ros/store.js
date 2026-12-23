@@ -546,7 +546,18 @@ function simLog(text, ok = true) {
 
 /** 调用 sim_manager 服务并解析 JSON 响应（SetParameters 用 reason 承载，Trigger 用 message 承载） */
 async function simCall(service, type, args = {}) {
-  const values = await callService(service, type, args, 30000)
+  let values
+  try {
+    // rosbridge 侧默认只等 5 秒；建模 / 启动可能更慢，放宽到 60 秒
+    values = await callService(service, type, args, 65000, 60)
+  } catch (e) {
+    const text = String(e.message || e)
+    if (/does not exist|not available/i.test(text)) throw new Error(`${service} 不存在：ROS 主机上没有运行 sim_manager。${SIM_MANAGER_HINT}`)
+    if (/Timeout exceeded/i.test(text)) throw new Error('ROS 侧处理超时：' + text)
+    throw new Error(text)
+  }
+  // 旧版 rosbridge 在失败时也可能把异常文本放进 values
+  if (typeof values === 'string') return { ok: false, payload: { error: values } }
   let payload
   let ok
   if (values?.results?.length) {
@@ -557,6 +568,20 @@ async function simCall(service, type, args = {}) {
     ok = !!values?.success && payload?.ok !== false
   }
   return { ok, payload }
+}
+
+/** 调用前确认 sim_manager 的服务已存在（rosapi 可用时），否则给出明确的操作提示 */
+async function ensureSimManager() {
+  try {
+    const r = await callService('/rosapi/services', 'rosapi_msgs/srv/GetServices', {}, 5000, 5)
+    const list = Array.isArray(r?.services) ? r.services : null
+    if (list && !list.includes('/sim_manager/status')) {
+      throw new Error(`ROS 主机上没有运行 sim_manager（服务 /sim_manager/status 不存在）。${SIM_MANAGER_HINT}`)
+    }
+  } catch (e) {
+    if (/sim_manager/.test(String(e.message))) throw e
+    // rosapi 不可用：跳过预检，交给真正的服务调用报错
+  }
 }
 
 function safeJson(text) {
@@ -576,6 +601,7 @@ async function withSim(fn) {
   simState.busy = true
   simState.error = ''
   try {
+    await ensureSimManager()
     return await fn()
   } catch (e) {
     const msg = String(e.message || e)

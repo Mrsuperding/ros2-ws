@@ -205,7 +205,7 @@ def sim_manager_service(svc, args):
                 return result(False, {'ok': False, 'error': '文件不存在：%s' % p})
         SIM['running'] = True
         return result(True, {'ok': True, 'pid': 4242, 'x': req.get('x'), 'y': req.get('y'), 'yaw': req.get('yaw')})
-    return {}
+    return None  # 未知子服务：按真实 rosbridge 的方式返回“服务不存在”
 
 
 # ---------- 最小 WebSocket 服务器（RFC 6455，仅文本帧） ----------
@@ -364,11 +364,18 @@ class Client:
                     values = {'value': URDF if m.get('args', {}).get('name') == '/robot_description' else None}
                 elif svc == '/rosapi/has_param':
                     values = {'exists': m.get('args', {}).get('name') == '/robot_description'}
+                elif svc == '/rosapi/services':
+                    values = {'services': ['/rosapi/get_topics', '/rosapi/get_topic_type', '/rosapi/get_param', '/rosapi/has_param', '/rosapi/services',
+                                           '/sim_manager/build_world', '/sim_manager/start', '/sim_manager/stop', '/sim_manager/status']}
                 elif svc and svc.startswith('/sim_manager/'):
                     values = sim_manager_service(svc, m.get('args', {}))
                 else:
-                    values = {}
-                self.send({'op': 'service_response', 'id': cid, 'values': values})
+                    # 与真实 rosbridge 一致：服务不存在时 values 为异常文本、result 为 false
+                    values = None
+                if values is None:
+                    self.send({'op': 'service_response', 'id': cid, 'service': svc, 'values': 'Service %s does not exist' % svc, 'result': False})
+                else:
+                    self.send({'op': 'service_response', 'id': cid, 'service': svc, 'values': values, 'result': True})
         self.alive = False
 
     def sample(self, topic):

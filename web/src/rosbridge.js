@@ -165,8 +165,10 @@ export class RosbridgeClient {
         if (entry) {
           clearTimeout(entry.timer)
           this.serviceCbs.delete(msg.id)
-          if (msg.values !== undefined) entry.resolve(msg.values)
-          else entry.reject(new Error(msg.result || 'service error'))
+          // rosbridge 失败时返回 {result: false, values: "<异常文本>"}；成功时 values 为响应消息对象
+          if (msg.result === false) entry.reject(new Error(typeof msg.values === 'string' && msg.values ? msg.values : 'service error'))
+          else if (msg.values !== undefined && typeof msg.values !== 'string') entry.resolve(msg.values)
+          else entry.reject(new Error(typeof msg.result === 'string' && msg.result ? msg.result : typeof msg.values === 'string' ? msg.values : 'service error'))
         }
         break
       }
@@ -206,7 +208,6 @@ export class RosbridgeClient {
   }
 
   // ---------- topics ----------
-
   _sendSubscribe(topic, type, qos) {
     const msg = { op: 'subscribe', topic, id: 'sub:' + topic }
     if (type) msg.type = type
@@ -245,7 +246,11 @@ export class RosbridgeClient {
     this._send({ op: 'publish', topic, msg })
   }
 
-  callService(service, type, args = {}, timeoutMs = 10000) {
+  /**
+   * @param timeoutMs 客户端等待上限（毫秒）
+   * @param serverTimeoutSec 传给 rosbridge 的服务端等待上限（秒）；rosbridge 默认只等 5 秒，耗时服务需调大
+   */
+  callService(service, type, args = {}, timeoutMs = 10000, serverTimeoutSec = 0) {
     return new Promise((resolve, reject) => {
       const id = 'svc:' + ++this.idCounter
       const timer = setTimeout(() => {
@@ -253,7 +258,9 @@ export class RosbridgeClient {
         reject(new Error('service timeout: ' + service))
       }, timeoutMs)
       this.serviceCbs.set(id, { resolve, reject, timer })
-      if (!this._send({ op: 'call_service', id, service, type, args })) {
+      const msg = { op: 'call_service', id, service, type, args }
+      if (serverTimeoutSec > 0) msg.timeout = serverTimeoutSec
+      if (!this._send(msg)) {
         clearTimeout(timer)
         this.serviceCbs.delete(id)
         reject(new Error('not connected'))
