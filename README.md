@@ -689,7 +689,7 @@ map ──(slam_toolbox 建图 / AMCL 定位 发布)──> odom ──(tf_bridg
 
 ```bash
 cd web && npm install && npm run dev      # 默认离线演示；在页面"连接设置"中切换到 rosbridge
-ros2 launch rosbridge_server rosbridge_websocket_launch.xml   # ROS 端
+ros2 launch maturo_map web.launch.py      # ROS 端：rosbridge + 仿真管理节点（首次先 colcon build）；建模 / 启停仿真都在网页里完成
 ```
 
 实际运行效果（`web/tools/fake_rosbridge.py` 提供仿真数据源，2D 视图 / 3D 世界）：

@@ -161,8 +161,8 @@ ros2 run maturo_map map_quality ~/maps/room.pgm
 网页可视化台（`web/`）的"仿真世界"面板通过 rosbridge 调用本包的 `sim_manager` 节点，在浏览器里完成"地图 → Gazebo 世界 → 启动仿真"：
 
 ```bash
-# ROS 主机上运行（需先启动 rosbridge）
-ros2 run maturo_map sim_manager            # maps_dir:=~/maps params_file:=~/maps/nav2_params.yaml
+# ROS 主机上运行：同时启动 rosbridge（含 rosapi）与 sim_manager
+ros2 launch maturo_map web.launch.py         # port:=9090 maps_dir:=~/maps params_file:=~/maps/nav2_params.yaml
 ```
 
 | 服务 | 类型 | 请求 / 响应 |

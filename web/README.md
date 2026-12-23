@@ -33,6 +33,12 @@ ROS 端启动 rosbridge（需包含 rosapi，默认 launch 已带）：
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml
 ```
 
+如需使用"仿真世界"面板（建模、启动 / 停止仿真），改用下面这一条命令，它会同时启动 rosbridge 和仿真管理节点：
+
+```bash
+ros2 launch maturo_map web.launch.py          # 首次使用前先 colcon build --packages-select maturo_map
+```
+
 在页面右上角点击连接状态 → 选择"ROS rosbridge" → 填写地址 → 连接。
 
 - 仿真世界：一般填 `ws://localhost:9090`（WSL 中运行时用 WSL 的 IP）。
@@ -76,10 +82,10 @@ ros2 launch rosbridge_server rosbridge_websocket_launch.xml
 
 ### 仿真世界面板（右侧"仿真"标签页）
 
-前端本身不运行 Gazebo，它通过 rosbridge 调用 ROS 主机上的 `sim_manager` 节点完成建模与启停。使用前在 ROS 主机运行：
+前端本身不运行 Gazebo，它通过 rosbridge 调用 ROS 主机上的 `sim_manager` 节点完成建模与启停。ROS 主机上只需启动一次（rosbridge 一并启动）：
 
 ```bash
-ros2 run maturo_map sim_manager            # 参数：maps_dir:=~/maps params_file:=~/maps/nav2_params.yaml
+ros2 launch maturo_map web.launch.py          # 参数：port:=9090 maps_dir:=~/maps params_file:=~/maps/nav2_params.yaml
 ```
 
 面板分三步：
