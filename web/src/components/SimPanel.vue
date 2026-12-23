@@ -64,6 +64,14 @@ async function build() {
 }
 
 const fmtTime = (s) => (s ? `${Math.floor(s / 60)} 分 ${Math.floor(s % 60)} 秒` : '--')
+
+/** 启动失败时 ROS 侧日志的末尾：优先本次失败的返回，其次状态查询里上次退出的日志 */
+const logTail = computed(() => {
+  if (simState.lastLog) return simState.lastLog
+  const st = simState.status
+  if (st && !st.running && st.exit_code != null && st.log_tail) return `上次仿真进程已退出（退出码 ${st.exit_code}）：\n${st.log_tail}`
+  return ''
+})
 </script>
 
 <template>
@@ -140,6 +148,7 @@ const fmtTime = (s) => (s ? `${Math.floor(s / 60)} 分 ${Math.floor(s % 60)} 秒
       </section>
 
       <div v-if="simState.error" class="warn">⚠ {{ simState.error }}</div>
+      <pre v-if="logTail" class="logtail">{{ logTail }}</pre>
       <div v-if="state.lastError" class="small warn">rosbridge：{{ state.lastError }}</div>
       <details v-if="simState.log.length" class="adv">
         <summary>调用记录</summary>
@@ -256,6 +265,20 @@ const fmtTime = (s) => (s ? `${Math.floor(s / 60)} 分 ${Math.floor(s % 60)} 秒
   border: 1px solid #5a4a1a;
   border-radius: 6px;
   padding: 6px 8px;
+}
+.logtail {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: #e8b4b4;
+  background: #0b0d11;
+  border: 1px solid #5a2d2d;
+  border-radius: 6px;
+  padding: 8px;
 }
 .bad {
   color: var(--bad);

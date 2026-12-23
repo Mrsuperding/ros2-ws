@@ -126,6 +126,7 @@ export const simState = reactive({
   busy: false,
   error: '',
   lastBuild: null, // 最近一次生成世界的结果
+  lastLog: '', // 最近一次启动失败时 ROS 侧日志的末尾
   status: null, // /sim_manager/status 的最新结果
   log: [], // 最近的服务调用记录
 })
@@ -662,9 +663,12 @@ export function simStart(overrides = {}) {
     })
     if (!ok) {
       simState.error = payload.error || '启动失败'
+      simState.lastLog = payload.log_tail || ''
       simLog(`启动仿真失败：${simState.error}`, false)
+      await simStatus()
       return null
     }
+    simState.lastLog = ''
     simLog(`仿真已启动（pid ${payload.pid}），起点 (${pose.x}, ${pose.y})`)
     await simStatus()
     return payload

@@ -74,6 +74,7 @@ class SimManager(Node):
         self.last_build = {}
         self.launch_info = {}
         self.started_at = None
+        self.last_exit_code = None
         self.log_path = os.path.join(self.maps_dir, 'sim_launch.log')
 
         self.create_service(SetParameters, '/sim_manager/build_world', self.cb_build)
@@ -91,7 +92,18 @@ class SimManager(Node):
             raise ValueError('请求格式错误（需要 parameters[0].value.string_value 为 JSON）: %s' % e)
 
     def _running(self):
+        if self.proc is not None and self.proc.poll() is not None and self.last_exit_code is None:
+            # 进程已自行退出：记下退出码，供状态查询与诊断使用
+            self.last_exit_code = self.proc.returncode
         return self.proc is not None and self.proc.poll() is None
+
+    def _log_tail(self, n=40):
+        """仿真启动日志的最后 n 行（Gazebo / Nav2 的报错都在这里）"""
+        try:
+            with open(self.log_path, 'r', errors='replace') as f:
+                return ''.join(f.readlines()[-n:])
+        except Exception:  # noqa: BLE001
+            return ''
 
     def _grid_from_topic(self, topic, timeout):
         box = {}
@@ -159,9 +171,22 @@ class SimManager(Node):
             # 独立进程组：停止时可整组结束（gzserver + Nav2 各节点）
             self.proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             self.started_at = time.time()
+            self.last_exit_code = None
             self.launch_info = {'world': world, 'map_yaml': map_yaml, 'params_file': params_file,
                                 'x': x, 'y': y, 'yaw': yaw, 'gui': bool(r.get('gui'))}
             self.get_logger().info('启动仿真 pid %d：%s' % (self.proc.pid, ' '.join(args)))
+            # 等待片刻确认进程没有立刻退出（缺依赖 / launch 报错时通常几秒内就结束）
+            time.sleep(3.0)
+            if self.proc.poll() is not None:
+                code = self.proc.returncode
+                tail = self._log_tail(40)
+                self.last_exit_code = code
+                self.proc = None
+                self.started_at = None
+                self.get_logger().error('仿真进程启动后立即退出（退出码 %s），日志见 %s' % (code, self.log_path))
+                return _result(False, {'ok': False, 'exit_code': code, 'log_tail': tail, 'log': self.log_path,
+                                       'error': '仿真进程启动后立即退出（退出码 %s），常见原因：Gazebo 或 Nav2 依赖未安装、'
+                                                '参数文件有误、起点不在地图内。日志末尾见 log_tail' % code})
             return _result(True, {'ok': True, 'pid': self.proc.pid, 'log': self.log_path, **self.launch_info})
         except Exception as e:  # noqa: BLE001
             self.get_logger().error('start 失败：%s' % e)
@@ -185,17 +210,23 @@ class SimManager(Node):
                     time.sleep(0.2)
             self.proc = None
             self.started_at = None
+            self.last_exit_code = None  # 手动停止不算异常退出
             self.get_logger().info('仿真已停止（pid %d）' % pid)
             return _trigger({'ok': True, 'running': False})
         except Exception as e:  # noqa: BLE001
             return _trigger({'ok': False, 'error': str(e)})
 
     def cb_status(self, req, res):
-        info = {'ok': True, 'running': self._running(), 'last_build': self.last_build, 'maps_dir': self.maps_dir}
-        if info['running']:
+        running = self._running()
+        info = {'ok': True, 'running': running, 'last_build': self.last_build, 'maps_dir': self.maps_dir,
+                'exit_code': self.last_exit_code, 'log': self.log_path}
+        if running:
             info.update({'pid': self.proc.pid, 'started_at': self.started_at,
                          'elapsed_s': round(time.time() - self.started_at, 1) if self.started_at else None,
-                         'log': self.log_path, **self.launch_info})
+                         **self.launch_info})
+        else:
+            # 未运行：附上日志末尾，便于网页直接看到上次启动失败的原因
+            info['log_tail'] = self._log_tail(30)
         return _trigger(info)
 
 
